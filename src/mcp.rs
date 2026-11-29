@@ -268,7 +268,7 @@ pub fn run(opts: Options) -> Result<()> {
     // Last full catalog, served instead of an empty list when a refresh fails: emptying the
     // host's tool set is what turns a recoverable outage into "MCP tool is not found".
     let last_tools = Arc::new(Mutex::new(None::<Vec<Value>>));
-    let initialized = AtomicBool::new(false);
+    let initialized = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let stdout = std::io::stdout();
     let ctx = RuntimeCtx::discover(&opts);
@@ -292,13 +292,20 @@ pub fn run(opts: Options) -> Result<()> {
     ));
     eprintln!("unity mcp: server started on stdio, waiting for client requests");
 
-    // Runtime mode: the player usually starts AFTER this MCP connection (degraded startup is
-    // the normal flow), so a watcher thread pushes notifications/tools/list_changed the
-    // moment the player's catalog appears or changes — hosts re-list on that notification and
-    // never need the agent to re-ask.
-    if ctx.is_runtime {
-        spawn_catalog_watcher(&ctx, &state, &known_tools, &last_tools, &stop);
-    }
+    // Every mode: a watcher thread pushes notifications/tools/list_changed when the catalog
+    // appears or changes — runtime mode watches the player (which usually starts AFTER this
+    // MCP connection; degraded startup is the normal flow), editor mode watches for the Editor
+    // to appear at all: a host that listed before Unity started would otherwise sit on an
+    // empty tool list forever. Hosts re-list on the notification; the agent never re-asks.
+    spawn_catalog_watcher(
+        &ctx,
+        &state,
+        &known_tools,
+        &last_tools,
+        &stop,
+        &initialized,
+        opts.project_path.as_deref(),
+    );
 
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
@@ -400,34 +407,46 @@ pub fn run(opts: Options) -> Result<()> {
     Ok(())
 }
 
-/// How often the runtime-mode watcher probes the player for catalog changes.
+/// How often the watcher probes the Editor/Player for catalog changes.
 const CATALOG_WATCH_INTERVAL: Duration = Duration::from_secs(3);
 
-/// Poll the runtime target for its command catalog and announce changes. Runs on its own
-/// thread, runtime mode only. Each write_message is one locked stdout transaction, so the
-/// notification cannot interleave with the main loop's responses.
+/// Poll the target for its command catalog and announce changes on a dedicated thread. Runtime
+/// mode watches the player (which normally starts AFTER this MCP connection); editor mode
+/// additionally watches for the Editor to appear at all — without it, a host that listed while
+/// Unity was still starting sits on an empty tool list forever, because nothing re-lists on its
+/// own without a notifications/tools/list_changed. Each write_message is one locked stdout
+/// transaction, so the notification cannot interleave with the main loop's responses.
 fn spawn_catalog_watcher(
     ctx: &RuntimeCtx,
     state: &Arc<Mutex<Option<Target>>>,
     known_tools: &Arc<Mutex<Option<HashSet<String>>>>,
     last_tools: &Arc<Mutex<Option<Vec<Value>>>>,
     stop: &Arc<AtomicBool>,
+    initialized: &Arc<AtomicBool>,
+    project_path: Option<&str>,
 ) {
     let ctx = ctx.clone();
     let state = state.clone();
     let known_tools = known_tools.clone();
     let last_tools = last_tools.clone();
     let stop = stop.clone();
+    let initialized = initialized.clone();
+    let project_path = project_path.map(str::to_owned);
     std::thread::spawn(move || {
         // Stdout is a global handle — a fresh clone per thread is fine.
         let stdout = std::io::stdout();
+        // Editor mode: the project this watcher locked onto after a successful connection.
+        // Re-reading one descriptor is far cheaper than sweeping the process table every tick.
+        let mut locked: Option<PathBuf> = None;
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(CATALOG_WATCH_INTERVAL);
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let Ok(target) = resolve_target_for_ctx(&ctx) else {
-                continue; // no descriptor / device gone: local tools still serve
+            let Some(target) =
+                resolve_watcher_target(&ctx, project_path.as_deref(), &mut locked, &state)
+            else {
+                continue; // no descriptor / device gone / no single editor yet: nothing to announce
             };
             if !crate::http::probe_pipeline(target.port, target.eval_token.as_deref()) {
                 // Player went away (or is starting): drop the cached connection so the next
@@ -436,29 +455,27 @@ fn spawn_catalog_watcher(
                 continue;
             }
             let Ok(tools) = fetch_tools(&target) else {
-                trace(".. watcher: player reachable but catalog fetch failed");
+                trace(".. watcher: target reachable but catalog fetch failed");
                 continue;
             };
             let names: HashSet<String> = tools
                 .iter()
                 .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(str::to_owned))
                 .collect();
-            let changed = {
-                let mut guard = known_tools.lock().unwrap();
-                // Same rule as refresh_tools: empty catalogs announce nothing, and the known
-                // set updates even when the answer is "no change".
-                let changed = guard.as_ref() != Some(&names) && !names.is_empty();
-                *guard = Some(names);
-                changed
-            };
-            if !changed {
+            if !note_catalog(&known_tools, names) {
                 // Keep the live target warm for forwarded calls either way.
                 *state.lock().unwrap() = Some(target);
                 continue;
             }
-            trace(".. watcher: player catalog changed; notifying client");
+            trace(".. watcher: catalog changed; notifying client");
             *last_tools.lock().unwrap() = Some(with_local_tools(tools, &ctx));
             *state.lock().unwrap() = Some(target);
+            // Hosts drop notifications sent before the handshake completes; the client's own
+            // first tools/list serves the same catalog right after, so waiting loses nothing.
+            if !initialized.load(Ordering::Relaxed) {
+                trace(".. watcher: client not initialized yet; skipping notify");
+                continue;
+            }
             let notification =
                 json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" });
             if let Err(err) = write_message(&stdout, &notification) {
@@ -467,6 +484,54 @@ fn spawn_catalog_watcher(
             }
         }
     });
+}
+
+/// One watcher tick's target resolution. Runtime mode re-reads the player descriptor/device
+/// ([`resolve_target_for_ctx`]). Editor mode sweeps until exactly one reachable Editor shows up
+/// (the same rule [`pipeline::find_target`] applies to forwarded calls — with two editors it
+/// stays silent, and the next tools/list reports the ambiguity with guidance), then locks onto
+/// that project and only re-reads its descriptor per tick. None when there is nothing to announce.
+fn resolve_watcher_target(
+    ctx: &RuntimeCtx,
+    project_path: Option<&str>,
+    locked: &mut Option<PathBuf>,
+    state: &Mutex<Option<Target>>,
+) -> Option<Target> {
+    if ctx.is_runtime {
+        return resolve_target_for_ctx(ctx).ok();
+    }
+    if let Some(path) = locked {
+        if let Some(desc) = crate::editor::read_editor_descriptor(path) {
+            if crate::http::probe_pipeline(desc.port, desc.eval_token.as_deref()) {
+                return Some(Target {
+                    port: desc.port,
+                    project_path: path.clone(),
+                    eval_token: desc.eval_token,
+                    pid: desc.pid,
+                    info: desc.info,
+                    is_runtime: false,
+                    is_adb: false,
+                });
+            }
+        }
+        // The editor closed (descriptor gone or port dead): unlock and drop the cached
+        // connection so forwarded calls re-resolve instead of failing on a stale target.
+        *locked = None;
+        invalidate(state);
+    }
+    let target = pipeline::find_target(project_path).ok()?;
+    *locked = Some(target.project_path.clone());
+    Some(target)
+}
+
+/// Refresh the known-name set and report whether the catalog changed. Empty catalogs announce
+/// nothing — a transient empty answer must not unregister every tool — but still update the set.
+fn note_catalog(known_tools: &Mutex<Option<HashSet<String>>>, names: HashSet<String>) -> bool {
+    let mut guard = known_tools.lock().unwrap();
+    // Same rule as refresh_tools: the known set updates even when the answer is "no change".
+    let changed = guard.as_ref() != Some(&names) && !names.is_empty();
+    *guard = Some(names);
+    changed
 }
 
 fn write_message(stdout: &std::io::Stdout, msg: &Value) -> Result<()> {
@@ -608,6 +673,8 @@ fn handle_tools_call(
             "player_log_read" => return success_response(id, local_player_log_read(&args, ctx)),
             _ => {}
         }
+    } else if name == EDITOR_STATUS_TOOL {
+        return success_response(id, local_editor_status(opts));
     }
 
     match execute_tool_with_retry(&name, &args, state, opts, last_tools) {
@@ -694,14 +761,9 @@ fn refresh_tools(
         .iter()
         .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(str::to_owned))
         .collect();
-    let changed = {
-        let mut guard = known_tools.lock().unwrap();
-        // A first successful fetch counts as a change: the client may have been handed an empty
-        // list before this (Unity wasn't up yet at handshake time), so it is told to re-read.
-        let changed = guard.as_ref() != Some(&names) && !names.is_empty();
-        *guard = Some(names);
-        changed
-    };
+    // A first successful fetch counts as a change: the client may have been handed an empty
+    // list before this (Unity wasn't up yet at handshake time), so it is told to re-read.
+    let changed = note_catalog(known_tools, names);
     let served = with_local_tools(tools.clone(), ctx);
     *last_tools.lock().unwrap() = Some(served.clone());
     Ok((served, changed))
@@ -998,6 +1060,9 @@ fn effect_annotations(cmd: &PipelineCommand) -> Option<Value> {
 
 const PLAYER_LOG_TOOL: &str = "player_log_read";
 const PLAYER_STATUS_TOOL: &str = "player_status";
+/// Editor-mode counterpart of `player_status`: served only while no catalog is available, so
+/// hosts that never re-list on notifications/tools/list_changed keep one callable handle.
+const EDITOR_STATUS_TOOL: &str = "editor_status";
 
 /// One resolution point for the runtime target behind the local tools and the watcher:
 /// re-reads the descriptor on every call so app restarts (fresh per-process token) and
@@ -1034,6 +1099,17 @@ fn with_local_tools(mut tools: Vec<Value>, ctx: &RuntimeCtx) -> Vec<Value> {
                 }
             }
         }));
+    } else if tools.is_empty() {
+        // Empty window (editor mode): no reachable catalog yet. Serve one local tool so hosts
+        // that never re-list on notifications/tools/list_changed (observed with Trae 3.4.24,
+        // 2026-11-29 trace) still hold a handle the agent can call for the way out. Once a
+        // catalog is served this drops off again, so hosts that do re-list never see it.
+        tools.push(json!({
+            "name": EDITOR_STATUS_TOOL,
+            "description": "Check whether the Unity Editor behind this MCP connection is running and its Pipeline server answers. Call this when the tool list is empty or before assuming Unity is unavailable: when it reports the Editor as reachable, the real tools exist but this host's list is stale — ask the user to reconnect this MCP server (in Trae: toggle it off and on) or restart the conversation; when it reports not reachable, the result says how to start the Editor.",
+            // MCP spec: inputSchema is required on every tool; hosts reject the list without it.
+            "inputSchema": { "type": "object", "properties": {} }
+        }));
     }
     tools
 }
@@ -1045,6 +1121,39 @@ fn local_player_status(ctx: &RuntimeCtx) -> Value {
             "content": [{ "type": "text", "text": format!("Error: {err:#}") }],
             "isError": true,
         }),
+    }
+}
+
+/// `editor_status` never fails as a tool call — an unreachable Editor is the state the tool
+/// exists to describe, so every outcome is a success envelope with guidance text.
+fn local_editor_status(opts: &Options) -> Value {
+    json!({ "content": [{ "type": "text", "text": editor_status_text(opts) }] })
+}
+
+fn editor_status_text(opts: &Options) -> String {
+    // Re-resolve on every call, same discipline as player_status: the Editor may have started
+    // since the host fetched its (empty) tool list, and this tool is how the agent notices.
+    let reconnect = "Ask the user to reconnect this MCP server in the host (in Trae: toggle the MCP server off and on, or restart the conversation); the fresh tools/list then returns the full catalog.";
+    match pipeline::find_target(opts.project_path.as_deref()) {
+        Err(err) => format!(
+            "Unity Editor is NOT reachable for this MCP connection.\n\n{err:#}\n\nStart Unity Editor with the project open (Pipeline package installed, HTTP server running); this connection detects it within a few seconds — call this tool again, and once it reports the Editor as reachable, {reconnect}"
+        ),
+        Ok(target) => {
+            if !crate::http::probe_pipeline(target.port, target.eval_token.as_deref()) {
+                format!(
+                    "Unity Editor process found (project {}) but its Pipeline server is not answering at 127.0.0.1:{} — the Editor may still be starting.\n\nWait a few seconds and call this tool again; once it reports the Editor as reachable, {reconnect}",
+                    target.project_path.display(),
+                    target.port
+                )
+            } else {
+                format!(
+                    "Unity Editor is reachable: project {} — Pipeline server at 127.0.0.1:{} (pid {:?}).\nThe full command catalog is served as MCP tools, but this tool still being listed means the host's tool list is stale: it was fetched before the Editor started and the host did not re-list on notifications/tools/list_changed.\n\n{reconnect}",
+                    target.project_path.display(),
+                    target.port,
+                    target.pid
+                )
+            }
+        }
     }
 }
 

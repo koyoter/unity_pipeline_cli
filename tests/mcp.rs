@@ -33,10 +33,10 @@ fn failed_refresh_serves_last_known_catalog() {
     assert_eq!(response["result"]["tools"][0]["name"], "eval");
 }
 
-/// 从未成功拿到过工具表时（Unity 还没起来）保持原有握手语义：回空表让客户端完成
-/// initialize + tools/list，而不是报协议错误。
+/// 从未成功拿到过工具表时（Unity 还没起来）保持原有握手语义：回表让客户端完成
+/// initialize + tools/list 而不是报协议错误；表内容是空窗期占位 editor_status。
 #[test]
-fn failed_refresh_without_cache_stays_empty() {
+fn failed_refresh_without_cache_serves_editor_status_stub() {
     let missing_project = std::env::temp_dir().join("unity-pipeline-mcp-test-missing");
     let opts = Options {
         project_path: Some(missing_project.to_string_lossy().into_owned()),
@@ -53,7 +53,11 @@ fn failed_refresh_without_cache_stays_empty() {
     let (response, changed) = handle_tools_list(json!(8), &state, &opts, &ctx, &known, &last);
 
     assert!(!changed);
-    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 0);
+    // 空窗期不再回纯空表：带一个 editor_status 本地工具，宿主不支持 list_changed
+    // （trace 实证 Trae 3.4.24）时 agent 也有把手可调；但不算目录变化，不触发推送。
+    let tools = response["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "editor_status");
 }
 
 /// 降级模式：runtime 目标在 player 已死（无内存目录、连不上）时，回退到描述符旁的
@@ -295,4 +299,108 @@ fn effect_annotations_map_to_mcp_hints() {
         serde_json::from_value(json!({ "name": "runtime status" })).unwrap();
     assert!(unspecified.read_only.is_none());
     assert!(effect_annotations(&unspecified).is_none());
+}
+
+/// 编辑器模式的 watcher 锁定路径：锁定的项目描述符消失（编辑器被关掉）必须清锁、
+/// 清缓存连接并回 None，而不是每 tick 拿着一个读不到描述符的路径空转。扫描走
+/// 非 Unity 项目的显式 project_path，保证测试不依赖机器上是否有真实编辑器在跑。
+#[test]
+fn watcher_lock_clears_when_descriptor_gone() {
+    let missing_project = std::env::temp_dir().join("unity-pipeline-mcp-test-missing");
+    let opts = Options {
+        project_path: Some(missing_project.to_string_lossy().into_owned()),
+        runtime: None,
+        runtime_path: None,
+        adb: None,
+        adb_serial: None,
+    };
+    let ctx = RuntimeCtx::discover(&opts);
+    assert!(!ctx.is_runtime);
+
+    let mut locked = Some(missing_project.clone());
+    let state = Mutex::new(None);
+    let target = resolve_watcher_target(
+        &ctx,
+        opts.project_path.as_deref(),
+        &mut locked,
+        &state,
+    );
+
+    assert!(target.is_none());
+    assert!(locked.is_none());
+    assert!(state.lock().unwrap().is_none());
+}
+
+/// 空窗期占位工具:编辑器模式且目录为空时列表带 editor_status(宿主不支持 list_changed
+/// 时的自救把手——trace 实证 Trae 3.4.24 收到通知不重拉);一旦有目录就不再带,支持
+/// 通知的宿主看到的列表保持干净;runtime 模式行为不变(仍只带两个 player 本地工具)。
+#[test]
+fn editor_status_stub_appears_only_when_catalog_empty() {
+    let missing_project = std::env::temp_dir().join("unity-pipeline-mcp-test-missing");
+    let opts = Options {
+        project_path: Some(missing_project.to_string_lossy().into_owned()),
+        runtime: None,
+        runtime_path: None,
+        adb: None,
+        adb_serial: None,
+    };
+    let editor_ctx = RuntimeCtx::discover(&opts);
+    assert!(!editor_ctx.is_runtime);
+
+    // 空目录 → 带 stub。
+    let empty = with_local_tools(vec![], &editor_ctx);
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0]["name"], "editor_status");
+    assert_eq!(empty[0]["inputSchema"]["type"], "object");
+
+    // 有目录 → 不带。
+    let served = with_local_tools(
+        vec![json!({"name": "eval", "inputSchema": {"type": "object"}})],
+        &editor_ctx,
+    );
+    assert_eq!(served.len(), 1);
+    assert_eq!(served[0]["name"], "eval");
+
+    // runtime 模式不受影响:空目录也只带两个 player 本地工具。
+    let rt_opts = Options {
+        project_path: None,
+        runtime: Some("whatever".to_owned()),
+        runtime_path: None,
+        adb: None,
+        adb_serial: None,
+    };
+    let rt_ctx = RuntimeCtx::discover(&rt_opts);
+    assert!(rt_ctx.is_runtime);
+    let rt = with_local_tools(vec![], &rt_ctx);
+    assert_eq!(rt.len(), 2);
+    assert!(!rt.iter().any(|t| t["name"] == "editor_status"));
+}
+
+/// editor_status 本地路由:不触碰转发路径,不可达时以成功信封返回指引文本
+/// (编辑器不在是它存在的意义,不是调用失败)。
+#[test]
+fn editor_status_call_answers_locally_when_unreachable() {
+    let missing_project = std::env::temp_dir().join("unity-pipeline-mcp-test-missing");
+    let opts = Options {
+        project_path: Some(missing_project.to_string_lossy().into_owned()),
+        runtime: None,
+        runtime_path: None,
+        adb: None,
+        adb_serial: None,
+    };
+    let ctx = RuntimeCtx::discover(&opts);
+    let state = Mutex::new(None);
+    let last = Mutex::new(None);
+    let resp = handle_tools_call(
+        json!(1),
+        &json!({ "params": { "name": "editor_status", "arguments": {} } }),
+        &state,
+        &opts,
+        &ctx,
+        &last,
+    );
+    assert!(resp.get("error").is_none());
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Unity Editor is NOT reachable"));
+    assert!(text.contains("reconnect this MCP server"));
 }

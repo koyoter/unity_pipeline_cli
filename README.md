@@ -25,7 +25,7 @@
 | 📱 **Android Mono 动态执行** | ❌ 上游裁掉 Android 的 Roslyn 路径，`script.eval` 报 "Platform Not Supported" | ✅ 内置补丁打通 |
 | 🧩 **旧版 Editor 兼容** | ❌ 开箱仅支持部分版本 | ✅ 内置补丁稳定支持 Unity 2022.3 |
 | 🎮 **Player 调试全托管** | ✅ 桌面：`--runtime`/`--runtime-path`；Android 需自行处理 adb 转发、获取调试端口与令牌 | ✅ 官方同款 flag 之外补 `--adb <包名>`：run-as 读描述符（端口+令牌）→ adb forward → 断线/应用重启自愈，**零手工步骤**，`command` 与 MCP 共用 |
-| 🧯 **调试韧性** | ❌ 连接断即失效 | ✅ Player 崩溃后 MCP 连接仍可用（工具表缓存 + `player_status`/`player_log_read` 本地工具）；Player 晚于连接启动时自动推送 `tools/list_changed` |
+| 🧯 **调试韧性** | ❌ 连接断即失效 | ✅ Player 崩溃后 MCP 连接仍可用（工具表缓存 + `player_status`/`player_log_read` 本地工具）；Editor/Player 晚于连接启动时自动推送 `tools/list_changed` |
 | 📦 **[perf-assistant 助手工具](https://codely.tuanjie.cn/marketplace/perf-assistant)** | ❌ 无 | ✅ 选装 7 个 `cn.tuanjie.*.assistant` 包：94 个 Android/iOS 构建装机、真机采集、资源审计、Profiler/FrameDebugger 分析等工具动态并入 MCP 目录，15 个 skills 工作流同步到 exe 侧 |
 
 ## 快速上手
@@ -75,7 +75,8 @@ unity_pipeline_cli install
 
 特性：
 
-- 指令目录自动映射为 tools；Editor 域重载后新增的指令会通过 `tools/list_changed` 通知客户端刷新
+- 指令目录自动映射为 tools；Editor 域重载后新增的指令会通过 `tools/list_changed` 通知客户端刷新；Unity 编辑器晚于 MCP 连接启动时同样自动推送，宿主无需手动重新拉取工具表
+- 编辑器尚未启动的空窗期，工具表自带一个本地 `editor_status` 工具：agent 可随时自查编辑器状态，并获取「请重连此 MCP 服务」的指引（部分宿主——实测 Trae——不响应 `tools/list_changed` 通知，靠它自救）；编辑器连上后该工具自动从列表消失
 - 连接失效（Editor 重启 / 域重载）自动重新发现；Editor 忙碌时按服务端 `Retry-After` 自动重试（至多 30 次）；被模态对话框阻塞时直接报错并转发 Editor 给出的提示
 - 任何返回 PNG 的指令（截图类）自动以 MCP 图片内容返回（base64）；任何自带 `timeout` / `timeout_s`（秒）参数的指令，该超时端到端生效
 - 工具名与命令目录同源（`asset.create` 一类点号全名），跨组唯一；MCP 层零硬编码命令名，包 0.6 → 1.0 全兼容
