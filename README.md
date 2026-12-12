@@ -21,7 +21,7 @@
 
 | 增强点 | 官方 CLI | 本工具 |
 | :--- | :--- | :--- |
-| 🤖 **MCP 桥（主打）** | ❌ 无 MCP 形态 | Editor 与 Player 的指令目录自动暴露为 MCP 工具——纯转发零硬编码，包 0.6 → 1.0 全兼容，AI 客户端即插即用 |
+| 🤖 **MCP 桥（主打）** | ❌ 无 MCP 形态 | Editor 与 Player 的指令目录自动暴露为 MCP 工具——纯转发零硬编码，包 0.6 → 1.1 全兼容，AI 客户端即插即用 |
 | 📱 **Android Mono 动态执行** | ❌ 上游裁掉 Android 的 Roslyn 路径，`script.eval` 报 "Platform Not Supported" | ✅ 内置补丁打通 |
 | 🧩 **旧版 Editor 兼容** | ❌ 开箱仅支持部分版本 | ✅ 内置补丁稳定支持 Unity 2022.3 |
 | 🎮 **Player 调试全托管** | ✅ 桌面：`--runtime`/`--runtime-path`；Android 需自行处理 adb 转发、获取调试端口与令牌 | ✅ 官方同款 flag 之外补 `--adb <包名>`：run-as 读描述符（端口+令牌）→ adb forward → 断线/应用重启自愈，**零手工步骤**，`command` 与 MCP 共用 |
@@ -56,7 +56,7 @@ unity_pipeline_cli install
 
 ### `install` — 安装 `com.unity.pipeline`
 
-交互式选择运行中的 Editor 与包版本，随后自动完成：下载（系统 `curl`）→ SHA1 校验 → 解压（系统 `tar`）→ 应用内置补丁 → 装入 `<项目>/Packages/com.unity.pipeline` → 打印已绑定该项目的 MCP 配置片段。回到 Editor 等待自动导入即可。版本列表默认仅列最新 4 个，末尾固定挂一条锁定版 v1.0.1（已验证可用，随新版验收更新）——registry 出了未审计的新版、补丁应用报错时的救急选项；`--all-versions` 展开全部受支持版本。目标为团结引擎项目时，`package.json` 的 `unity` 字段会自动改写为团结引擎版本（团结 UPM 硬校验该字段格式，Unity 6 风格的值会判非法导致包解析失败）。
+交互式选择运行中的 Editor 与包版本，随后自动完成：下载（系统 `curl`）→ SHA1 校验 → 解压（系统 `tar`）→ 应用内置补丁 → 装入 `<项目>/Packages/com.unity.pipeline` → 打印已绑定该项目的 MCP 配置片段。回到 Editor 等待自动导入即可。版本列表默认仅列最新 4 个，末尾固定挂一条锁定版 v1.1.0（已验证可用，随新版验收更新）——registry 出了未审计的新版、补丁应用报错时的救急选项；`--all-versions` 展开全部受支持版本。目标为团结引擎项目时，`package.json` 的 `unity` 字段会自动改写为团结引擎版本（团结 UPM 硬校验该字段格式，Unity 6 风格的值会判非法导致包解析失败）。
 
 **可选：[perf-assistant 助手包](https://codely.tuanjie.cn/marketplace/perf-assistant)（94 工具 + 15 skills）**——管线补丁装完会询问装哪个版本：[1] 最新版（codely.tuanjie.cn 实时解析，约 2.4MB；编译报错可改用锁定版）/ [2] 锁定版 v0.8.3（已验证可用，随新版验收更新）/ 不装。其 94 个工具由内置补丁动态吸收进同一 MCP 目录，与管线指令并列直接可调；调用参数整体包进 `parameters` 对象（如 `{"parameters": {"serialNumber": "…"}}`），`android_build.*` 等 10 个构建装机类工具自动挂确认门。项目里已装真桥 `cn.tuanjie.codely.bridge`（registry 或本地）时自动移除垫片、助手包直接编译到真桥，否则装入离线垫片包。15 个 skills 工作流同步到 `<exe目录>\skills\`（同名先删后复制），并提示复制到 agent 宿主的 skills 目录。
 
@@ -79,7 +79,7 @@ unity_pipeline_cli install
 - 编辑器尚未启动的空窗期，工具表自带一个本地 `editor_status` 工具：agent 可随时自查编辑器状态，并获取「请重连此 MCP 服务」的指引（部分宿主——实测 Trae——不响应 `tools/list_changed` 通知，靠它自救）；编辑器连上后该工具自动从列表消失
 - 连接失效（Editor 重启 / 域重载）自动重新发现；Editor 忙碌时按服务端 `Retry-After` 自动重试（至多 30 次）；被模态对话框阻塞时直接报错并转发 Editor 给出的提示
 - 任何返回 PNG 的指令（截图类）自动以 MCP 图片内容返回（base64）；任何自带 `timeout` / `timeout_s`（秒）参数的指令，该超时端到端生效
-- 工具名与命令目录同源（`asset.create` 一类点号全名），跨组唯一；MCP 层零硬编码命令名，包 0.6 → 1.0 全兼容
+- 工具名与命令目录同源（`asset.create` 一类点号全名），跨组唯一；MCP 层零硬编码命令名，包 0.6 → 1.1 全兼容
 - 所有返回文本中的 Bearer Token 一律替换为 `[redacted]`
 - 兼容 MCP 协议版本 `2024-11-05` / `2025-03-26` / `2025-06-18`
 

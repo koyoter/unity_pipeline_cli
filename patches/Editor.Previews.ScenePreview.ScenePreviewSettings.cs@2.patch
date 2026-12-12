@@ -1,0 +1,16 @@
+diff --git a/Editor/Previews/ScenePreview/ScenePreviewSettings.cs b/Editor/Previews/ScenePreview/ScenePreviewSettings.cs
+index b761a3a..fc1d014 100644
+--- a/Editor/Previews/ScenePreview/ScenePreviewSettings.cs
++++ b/Editor/Previews/ScenePreview/ScenePreviewSettings.cs
+@@ -2,7 +2,11 @@ using System;
+ using System.Collections.Generic;
+ using System.IO;
+ using UnityEditor;
++#if UNITY_6000_0_OR_NEWER
+ using UnityEditor.Build.Profile;
++#else
++using BuildProfile = Unity.Pipeline.Editor.Previews.ScenePreviewBuildProfileStub;
++#endif
+ using UnityEngine;
+ 
+ namespace Unity.Pipeline.Editor.Previews

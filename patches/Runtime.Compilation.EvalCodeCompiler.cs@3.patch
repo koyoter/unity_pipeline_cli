@@ -1,0 +1,22 @@
+diff --git a/Runtime/Compilation/EvalCodeCompiler.cs b/Runtime/Compilation/EvalCodeCompiler.cs
+index fdcda81..6de3a38 100644
+--- a/Runtime/Compilation/EvalCodeCompiler.cs
++++ b/Runtime/Compilation/EvalCodeCompiler.cs
+@@ -5,7 +5,7 @@ using System.Reflection;
+ using System.Text;
+ using System.Threading;
+ using System.Threading.Tasks;
+-#if UNITY_EDITOR || (UNITY_STANDALONE && !ENABLE_IL2CPP)
++#if UNITY_EDITOR || (UNITY_STANDALONE && !ENABLE_IL2CPP) || (UNITY_ANDROID && !ENABLE_IL2CPP)
+ using UnityPipeline.Microsoft.CodeAnalysis;
+ using UnityPipeline.Microsoft.CodeAnalysis.CSharp;
+ #endif
+@@ -23,7 +23,7 @@ namespace Unity.Pipeline.Compilation
+     /// </summary>
+     static class EvalCodeCompiler
+     {
+-#if UNITY_EDITOR || (UNITY_STANDALONE && (DEBUG || UNITY_INCLUDE_INSTRUMENTATION || ENABLE_PROFILER) && !ENABLE_IL2CPP)
++#if UNITY_EDITOR || (UNITY_STANDALONE && (DEBUG || UNITY_INCLUDE_INSTRUMENTATION || ENABLE_PROFILER) && !ENABLE_IL2CPP) || (UNITY_ANDROID && !ENABLE_IL2CPP)
+ 
+         // The snippet follows a two-line preamble: the Object alias line, then `#line 1` so stack
+         // traces count the snippet's own lines. Diagnostics report raw lines, so subtracting one

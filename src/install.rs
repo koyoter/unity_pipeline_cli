@@ -16,7 +16,7 @@ const PACKAGE_ID: &str = "com.unity.pipeline";
 /// 锁定版管线包：registry 本就有全量版本列表，这里只是给它挂固定的救急槽位
 /// （交互版本列表末尾）——registry 出了未审计的新版、补丁应用报错时选它救急。
 /// 审计通过新版后在此 bump（同助手包 ASSISTANTS_PINNED_ZIP_* 纪律）。
-const PINNED_PACKAGE_VERSION: &str = "1.0.1";
+const PINNED_PACKAGE_VERSION: &str = "1.1.0";
 /// 交互版本列表默认只展示的最新条数（新→旧取前 N）；`--all-versions` 展开
 /// 全部受支持版本。
 const PICK_VERSION_DEFAULT_SHOWN: usize = 4;

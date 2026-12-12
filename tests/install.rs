@@ -113,7 +113,7 @@ fn collect_patch_sources_orders_system_then_custom() {
 /// Version → patch-set selection against the real embedded manifest:
 /// cutoffs are prerelease-aware (`0.7.0-exp.1 < 0.7.0`), highest matching
 /// `from` wins, older versions fall to `legacy` (from `0.0.0`), and
-/// anything newer than the last cutoff sticks to it (0.11.0 → 0.10).
+/// anything newer than the last cutoff sticks to it (1.2.0 → 1.1).
 #[test]
 fn select_patch_set_matches_version_cutoffs() {
     let manifest = parse_manifest().unwrap();
@@ -136,6 +136,15 @@ fn select_patch_set_matches_version_cutoffs() {
     assert_eq!(set("0.10.0-exp.0"), "0.9.1");
     assert_eq!(set("0.10.0-exp.1"), "0.10");
     assert_eq!(set("0.10.0"), "0.10");
+    assert_eq!(set("1.0.0-pre.0"), "0.10");
+    assert_eq!(set("1.0.0-pre.1"), "1.0");
+    assert_eq!(set("1.0.0"), "1.0");
+    assert_eq!(set("1.0.1"), "1.0");
+    // 1.1.0 is a full release: every prerelease of it still sorts below the cutoff
+    assert_eq!(set("1.1.0-pre.0"), "1.0");
+    assert_eq!(set("1.1.0-exp.1"), "1.0");
+    assert_eq!(set("1.1.0"), "1.1");
+    assert_eq!(set("1.1.1"), "1.1");
 }
 
 /// 最低版本门槛：0.6.0-exp.1 及以上保留，更低的（含 0.6.0-exp.0）和解析
@@ -358,6 +367,7 @@ fn embedded_patch_applies_to_cached_packages() {
             || patch_set == "0.9"
             || patch_set == "0.10"
             || patch_set == "1.0"
+            || patch_set == "1.1"
         {
             let meta_dir = dest.join("Runtime/Plugins/CodeAnalysis");
             let platform_block = |name: &str| -> Vec<String> {
@@ -517,7 +527,9 @@ fn embedded_patch_applies_to_cached_packages() {
         // `#if UNITY_6000_0_OR_NEWER` 原样 / `#else` 别名到 2022 专用 stub，
         // Engine 文件追加 stub 类型本体——上游代码对各处 profile 为 null
         // 已有降级路径，2022.3 上 Scene Preview 因此整体走"无 profile"分支。
-        if patch_set == "1.0" {
+        // 1.1 档沿用同一方案：四个补丁与 1.0 档共享，ScenePreviewSettings 因上游删了
+        // `using System.Linq` 而上下文漂移，换成 @2（意图不变）。TestRunner 同理为 @3。
+        if patch_set == "1.0" || patch_set == "1.1" {
             let alias =
                 "using BuildProfile = Unity.Pipeline.Editor.Previews.ScenePreviewBuildProfileStub;";
             for rel in [
@@ -581,6 +593,85 @@ fn embedded_patch_applies_to_cached_packages() {
                     && runner.contains("internal static Func<string, bool> s_CancelTestRun = id =>")
                     && runner.contains("s_UnregisterTestCallback?.Invoke(null, new object[] { collector })"),
                 "s_CancelTestRun 应改为反射解析 CancelTestRun，且保留 @1 的 UnregisterTestCallback 反射修"
+            );
+        }
+
+        // 1.1 档：1.1.0 把 Roslyn 编译器插件从 IL2CPP 包里移除（CSharp / CodeAnalysis 两个
+        // .meta 新增 defineConstraints `UNITY_EDITOR || !ENABLE_IL2CPP`），Android 扩守卫必须
+        // 同步收紧成 `(UNITY_ANDROID && !ENABLE_IL2CPP)`——沿用裸 UNITY_ANDROID 会让 Android
+        // IL2CPP 包引用不存在的程序集（离线编译实证 17 个 CS0234/CS0246）。
+        if patch_set == "1.1" {
+            let android = "(UNITY_ANDROID && !ENABLE_IL2CPP)";
+            let roslyn =
+                std::fs::read_to_string(dest.join("Runtime/Compilation/RoslynCompilationService.cs"))
+                    .unwrap();
+            assert_eq!(
+                roslyn.matches(android).count(),
+                3,
+                "using-guard / 实现 gate / parse-options gate 应各带一处 Android(IL2CPP 除外) 守卫"
+            );
+            assert!(
+                !roslyn.contains("|| UNITY_ANDROID\n"),
+                "1.1 起不得再有裸 UNITY_ANDROID 守卫：IL2CPP 包不带 Roslyn 编译器插件"
+            );
+            assert!(
+                roslyn.contains("class AndroidApkAssemblies")
+                    && roslyn.contains("AndroidApkAssemblies.Open(")
+                    && roslyn.contains(r#""ROSLYN002""#),
+                "APK 内读 DLL 的 Android 分支与 Assembly.Load 失败兜底应就位"
+            );
+            // 1.1.0 的 GetMetadataReferences 去掉了 additionalPrefixes 参数与运行时白名单，
+            // Android 分支随之上游口径（全部已加载程序集），不得残留旧签名。
+            assert!(
+                !roslyn.contains("additionalPrefixes")
+                    && !roslyn.contains("GetMetadataReferences(string[]"),
+                "Android 分支应贴合 1.1 的无参 GetMetadataReferences"
+            );
+            let eval =
+                std::fs::read_to_string(dest.join("Runtime/Compilation/EvalCodeCompiler.cs"))
+                    .unwrap();
+            assert_eq!(
+                eval.matches(android).count(),
+                2,
+                "EvalCodeCompiler 的 using-guard 与类 gate 应各带一处 Android(IL2CPP 除外) 守卫"
+            );
+            let collector =
+                std::fs::read_to_string(dest.join("Runtime/Compilation/UnityApiCollector.cs"))
+                    .unwrap();
+            assert!(
+                collector.starts_with(&format!(
+                    "#if UNITY_EDITOR || (UNITY_STANDALONE && (DEBUG || UNITY_INCLUDE_INSTRUMENTATION || ENABLE_PROFILER) && !ENABLE_IL2CPP) || {android}\n"
+                )),
+                "UnityApiCollector 的类 gate 应与 RoslynCompilationService 实现区同步"
+            );
+
+            // analytics 垫片 @5：1.1.0 只是删了 using System.Linq / Debug→PipelineLog，
+            // 外部调用面（IsRecording / RecentEvents / RecordCommandExecuted /
+            // SendSessionStoppedIfStarted）与 0.10 起一致，#else 空实现须原样覆盖。
+            let analytics =
+                std::fs::read_to_string(dest.join("Editor/PipelineAnalytics.cs")).unwrap();
+            assert!(
+                analytics.starts_with("#if ENABLE_ANALYTICS\n"),
+                "1.1 analytics 垫片应把原实现整体括进 #if ENABLE_ANALYTICS"
+            );
+            let (real, stub) = analytics
+                .split_once("#else\n")
+                .expect("1.1 analytics 垫片应提供 #else 空实现");
+            assert!(
+                real.contains("EditorAnalytics.SendAnalytic")
+                    && !stub.contains("EditorAnalytics.SendAnalytic")
+                    && !stub.contains("IAnalytic"),
+                "#if 分支保留上游实现，#else 空实现不得再触碰 analytics API"
+            );
+            assert!(
+                stub.contains("class PipelineAnalytics")
+                    && stub.contains("IsRecording")
+                    && stub.contains("RecentEvents")
+                    && stub.contains("class SentEvent")
+                    && stub.contains("RecordCommandExecuted(in CommandExecutionInfo info)")
+                    && stub.contains("SendSessionStoppedIfStarted()")
+                    && stub.ends_with("#endif\n"),
+                "#else 空实现应覆盖五成员调用面并以 #endif 收尾"
             );
         }
     }
@@ -917,15 +1008,19 @@ fn parse_assistants_meta_resolves_by_attachment_id() {
     assert!(parse_assistants_meta("{}").is_err(), "缺字段应报错");
 }
 
-/// 锁定版槽位 = 列表长度 + 1：即使锁定版（1.0.1）同时也在过滤列表里。
+/// 锁定版槽位 = 列表长度 + 1：即使锁定版同时也在过滤列表里（锁定版 == latest
+/// 时列表里有两条同名条目，末位仍必须解析成锁定槽）。列表由常量拼出，bump 后前提
+/// 不会悄悄失效。
 #[test]
 fn resolve_pick_last_slot_returns_pinned_version() {
-    let versions: Vec<String> = ["1.0.1", "1.0.0", "0.9.1-exp.1"]
+    let mut versions: Vec<String> = ["1.0.1", "1.0.0", "0.9.1-exp.1"]
         .iter()
         .map(|s| s.to_string())
         .collect();
+    versions.insert(0, PINNED_PACKAGE_VERSION.to_owned());
+    let slot = (versions.len() + 1).to_string();
     assert_eq!(
-        resolve_pick("4", &versions, &versions, "1.0.1").unwrap(),
+        resolve_pick(&slot, &versions, &versions, PINNED_PACKAGE_VERSION).unwrap(),
         PINNED_PACKAGE_VERSION
     );
 }
@@ -934,17 +1029,22 @@ fn resolve_pick_last_slot_returns_pinned_version() {
 /// 列表数字照常映射。
 #[test]
 fn resolve_pick_accepts_pinned_name_off_list_and_empty_defaults() {
-    let versions: Vec<String> = ["1.2.0", "1.1.0"].iter().map(|s| s.to_string()).collect();
+    // 只放比锁定版更新的版本，前提（锁定版不在列表里）显式断言。
+    let versions: Vec<String> = ["1.3.0", "1.2.0"].iter().map(|s| s.to_string()).collect();
+    assert!(
+        !versions.iter().any(|v| v == PINNED_PACKAGE_VERSION),
+        "前提：锁定版不在过滤列表里"
+    );
     assert_eq!(
-        resolve_pick("1.0.1", &versions, &versions, "1.2.0").unwrap(),
+        resolve_pick(PINNED_PACKAGE_VERSION, &versions, &versions, "1.3.0").unwrap(),
         PINNED_PACKAGE_VERSION
     );
     assert_eq!(
-        resolve_pick("3", &versions, &versions, "1.2.0").unwrap(),
+        resolve_pick("3", &versions, &versions, "1.3.0").unwrap(),
         PINNED_PACKAGE_VERSION
     );
-    assert_eq!(resolve_pick("  ", &versions, &versions, "1.2.0").unwrap(), "1.2.0");
-    assert_eq!(resolve_pick("1", &versions, &versions, "1.2.0").unwrap(), "1.2.0");
+    assert_eq!(resolve_pick("  ", &versions, &versions, "1.3.0").unwrap(), "1.3.0");
+    assert_eq!(resolve_pick("1", &versions, &versions, "1.3.0").unwrap(), "1.3.0");
 }
 
 /// 越界数字与未知串仍报 invalid_choice。

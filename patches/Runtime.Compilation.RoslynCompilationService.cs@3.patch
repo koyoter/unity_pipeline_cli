@@ -1,0 +1,195 @@
+diff --git a/Runtime/Compilation/RoslynCompilationService.cs b/Runtime/Compilation/RoslynCompilationService.cs
+index 793f1ed..dd018ca 100644
+--- a/Runtime/Compilation/RoslynCompilationService.cs
++++ b/Runtime/Compilation/RoslynCompilationService.cs
+@@ -7,13 +7,17 @@ using System.Threading.Tasks;
+ // Roslyn — the bundled UnityPipeline.Microsoft.CodeAnalysis* plugins — ships only to the Editor and
+ // Mono desktop players (Runtime/Plugins/CodeAnalysis/*.dll.meta); mobile, console and IL2CPP players get the
+ // Roslyn-free stubs below.
+-#if UNITY_EDITOR || (UNITY_STANDALONE && !ENABLE_IL2CPP)
++// UNITY_ANDROID (Mono backend): the package's plugin meta patches enable the bundled Roslyn
++// for Android as well, so the regions below extend to it; IL2CPP stays excluded everywhere,
++// matching the plugins' own define constraints.
++#if UNITY_EDITOR || (UNITY_STANDALONE && !ENABLE_IL2CPP) || (UNITY_ANDROID && !ENABLE_IL2CPP)
+ using UnityPipeline.Microsoft.CodeAnalysis;
+ using UnityPipeline.Microsoft.CodeAnalysis.CSharp;
+ using UnityPipeline.Microsoft.CodeAnalysis.Emit;
+ using UnityPipeline.Microsoft.CodeAnalysis.Text;
+ #endif
+ using Unity.Pipeline.Models;
++using UnityEngine;
+ #if UNITY_6000_5_OR_NEWER
+ using Unity.Scripting.LifecycleManagement;
+ #endif
+@@ -26,7 +30,10 @@ namespace Unity.Pipeline.Compilation
+ #endif
+     static class RoslynCompilationService
+     {
+-#if UNITY_EDITOR || (UNITY_STANDALONE && (DEBUG || UNITY_INCLUDE_INSTRUMENTATION || ENABLE_PROFILER) && !ENABLE_IL2CPP)
++// UNITY_ANDROID (Mono) enables the real implementation on Android players: Assembly.Load(byte[])
++// works there (JIT backend), only the reference lookup needs an APK-aware source (see
++// GetMetadataReferences). Android IL2CPP keeps the stubs: no Roslyn plugins are shipped for it.
++#if UNITY_EDITOR || (UNITY_STANDALONE && (DEBUG || UNITY_INCLUDE_INSTRUMENTATION || ENABLE_PROFILER) && !ENABLE_IL2CPP) || (UNITY_ANDROID && !ENABLE_IL2CPP)
+ 
+         /// <summary>
+         /// Compile source code to assembly with customizable options.
+@@ -173,9 +180,34 @@ namespace Unity.Pipeline.Compilation
+                     Assembly assembly = null;
+                     if (!request.SkipLoad)
+                     {
+-                        assembly = pdbBytes != null
+-                            ? PipelineUtils.LoadFromBytes(assemblyBytes, pdbBytes)
+-                            : PipelineUtils.LoadFromBytes(assemblyBytes);
++                        try
++                        {
++                            assembly = pdbBytes != null
++                                ? PipelineUtils.LoadFromBytes(assemblyBytes, pdbBytes)
++                                : PipelineUtils.LoadFromBytes(assemblyBytes);
++                        }
++                        catch (Exception loadEx)
++                        {
++                            // An Android IL2CPP-class backend (or any other without byte-array Assembly.Load
++                            // support): say which backend capability is missing instead of surfacing a bare
++                            // "Compilation exception" that points nowhere actionable.
++                            return new CompilationResult
++                            {
++                                Success = false,
++                                Diagnostics = new List<DiagnosticInfo>
++                                {
++                                    new DiagnosticInfo
++                                    {
++                                        Severity = "error",
++                                        Message = "Script eval needs the Mono scripting backend " +
++                                                  $"(Assembly.Load of emitted bytes failed here): {loadEx.Message}",
++                                        Line = 0,
++                                        Column = 0,
++                                        Id = "ROSLYN002"
++                                    }
++                                }
++                            };
++                        }
+                     }
+ 
+                     MethodInfo scriptEntryPoint = null;
+@@ -300,6 +332,31 @@ namespace Unity.Pipeline.Compilation
+         public static List<MetadataReference> GetMetadataReferences()
+         {
+             var references = new List<MetadataReference>();
++
++            // Android: every managed assembly is packed inside base.apk (assets/bin/Data/Managed)
++            // and Mono loads it from memory, so Assembly.Location is empty and the file-path
++            // lookup further down filters everything out. Read the same DLLs back through the
++            // AssetManager and hand Roslyn in-memory references instead — every loaded assembly,
++            // like the file-path branch below. Android IL2CPP never gets here: upstream ships no
++            // Roslyn plugins for it, and the gates around this implementation exclude it.
++            if (!Application.isEditor && Application.platform == RuntimePlatform.Android)
++            {
++                foreach (var androidAssembly in PipelineUtils.GetLoadedAssemblies())
++                {
++                    if (androidAssembly.IsDynamic)
++                        continue;
++                    var androidName = androidAssembly.GetName().Name;
++                    if (string.IsNullOrEmpty(androidName))
++                        continue;
++                    var androidStream = AndroidApkAssemblies.Open($"{androidName}.dll");
++                    if (androidStream != null)
++                    {
++                        references.Add(MetadataReference.CreateFromStream(androidStream));
++                    }
++                }
++                return references;
++            }
++
+             var assemblies = new List<Assembly>();
+             foreach (var a in PipelineUtils.GetLoadedAssemblies())
+             {
+@@ -322,6 +379,80 @@ namespace Unity.Pipeline.Compilation
+             return references;
+         }
+ 
++        /// <summary>
++        /// Reads managed assemblies out of the APK through the Android AssetManager (UGF-style
++        /// raw-JNI bridge): open("bin/Data/Managed/<c>Name.dll</c>") then InputStream.read([BII)
++        /// via an explicit method id, copying the JNI array back with ConvertFromJNIArray.
++        /// Deliberately raw JNI — Unity's AndroidJavaObject.Call copies managed byte[] arguments
++        /// one way only (managed → JNI), so a reflection-based read reports a correct byte count
++        /// but hands back a zeroed buffer. Main thread only (JNI; eval is MainThreadRequired
++        /// anyway). Null when the entry cannot be opened or read; the caller compiles without
++        /// that reference and reports the fallout.
++        /// </summary>
++        private static class AndroidApkAssemblies
++        {
++            private static AndroidJavaObject s_Assets;
++            private static IntPtr s_ReadMethodId;
++            private static readonly object s_Lock = new object();
++
++            internal static Stream Open(string assemblyFileName)
++            {
++                try
++                {
++                    lock (s_Lock)
++                    {
++                        if (s_Assets == null)
++                        {
++                            var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
++                            var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
++                            s_Assets = activity.Call<AndroidJavaObject>("getAssets");
++                            activity.Dispose();
++                            unityPlayer.Dispose();
++                            var inputStreamClass = AndroidJNI.FindClass("java/io/InputStream");
++                            s_ReadMethodId = AndroidJNIHelper.GetMethodID(inputStreamClass, "read", "([BII)I");
++                            AndroidJNI.DeleteLocalRef(inputStreamClass);
++                        }
++
++                        using (var input = s_Assets.Call<AndroidJavaObject>("open", $"bin/Data/Managed/{assemblyFileName}"))
++                        {
++                            var output = new MemoryStream();
++                            var args = new jvalue[3];
++                            var chunk = AndroidJNI.NewSByteArray(64 * 1024);
++                            try
++                            {
++                                args[0].l = chunk;
++                                args[1].i = 0;
++                                args[2].i = 64 * 1024;
++                                int read;
++                                while ((read = AndroidJNI.CallIntMethod(
++                                           input.GetRawObject(), s_ReadMethodId, args)) > 0)
++                                {
++                                    var managed = AndroidJNIHelper.ConvertFromJNIArray<sbyte[]>(chunk);
++                                    // sbyte[] and byte[] share the same layout; BlockCopy reinterprets without a
++                                    // per-element loop (MemoryStream.Write needs the unsigned type).
++                                    var bytes = new byte[read];
++                                    Buffer.BlockCopy(managed, 0, bytes, 0, read);
++                                    output.Write(bytes, 0, read);
++                                }
++                            }
++                            finally
++                            {
++                                AndroidJNI.DeleteLocalRef(chunk);
++                            }
++                            if (output.Length == 0)
++                                return null;
++                            output.Position = 0;
++                            return output;
++                        }
++                    }
++                }
++                catch (Exception)
++                {
++                    return null;
++                }
++            }
++        }
++
+         /// <summary>
+         /// Convert Roslyn diagnostics to DiagnosticInfo list with optional line number adjustment.
+         /// Handles line number offset for wrapped code scenarios.
+@@ -448,7 +579,7 @@ namespace Unity.Pipeline.Compilation
+         /// </summary>
+         internal static void SnapshotProjectDefines() => ProjectDefines();
+ 
+-#if UNITY_EDITOR || (UNITY_STANDALONE && !ENABLE_IL2CPP)
++#if UNITY_EDITOR || (UNITY_STANDALONE && !ENABLE_IL2CPP) || (UNITY_ANDROID && !ENABLE_IL2CPP)
+         /// <summary>Parse options carrying <paramref name="preprocessorSymbols"/>, or the project's
+         /// define set (see <see cref="ProjectDefines"/>) when null. Every parse of user source in the
+         /// reload/eval pipeline should use this so #if regions match the running assemblies.

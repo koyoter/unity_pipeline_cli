@@ -1,0 +1,10 @@
+diff --git a/Runtime/Compilation/UnityApiCollector.cs b/Runtime/Compilation/UnityApiCollector.cs
+index 412f80d..5aea240 100644
+--- a/Runtime/Compilation/UnityApiCollector.cs
++++ b/Runtime/Compilation/UnityApiCollector.cs
+@@ -1,4 +1,4 @@
+-#if UNITY_EDITOR || (UNITY_STANDALONE && (DEBUG || UNITY_INCLUDE_INSTRUMENTATION || ENABLE_PROFILER) && !ENABLE_IL2CPP)
++#if UNITY_EDITOR || (UNITY_STANDALONE && (DEBUG || UNITY_INCLUDE_INSTRUMENTATION || ENABLE_PROFILER) && !ENABLE_IL2CPP) || (UNITY_ANDROID && !ENABLE_IL2CPP)
+ using System;
+ using System.Collections.Generic;
+ using Unity.Pipeline.Telemetry;

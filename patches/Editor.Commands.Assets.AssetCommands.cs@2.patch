@@ -1,0 +1,55 @@
+diff --git a/Editor/Commands/Assets/AssetCommands.cs b/Editor/Commands/Assets/AssetCommands.cs
+index 44ee48e..394c8a3 100644
+--- a/Editor/Commands/Assets/AssetCommands.cs
++++ b/Editor/Commands/Assets/AssetCommands.cs
+@@ -53,7 +53,11 @@ namespace Unity.Pipeline.Editor.Commands.Assets
+ 
+             // AssetDatabase.CreateAsset rejects ".physicsMaterial"; Unity 6 still writes ".physicMaterial",
+             // so accept either spelling and normalize to it.
++#if UNITY_2022_3
++            if (typeof(PhysicMaterial).IsAssignableFrom(resolvedType) &&
++#else
+             if (typeof(PhysicsMaterial).IsAssignableFrom(resolvedType) &&
++#endif
+                 normalized.EndsWith(".physicsMaterial", StringComparison.OrdinalIgnoreCase))
+             {
+                 normalized = normalized.Substring(0, normalized.Length - ".physicsMaterial".Length) + ".physicMaterial";
+@@ -89,6 +93,18 @@ namespace Unity.Pipeline.Editor.Commands.Assets
+                 // Activator.CreateInstance would produce a Material with a null shader.
+                 asset = new Material(materialShader);
+             }
++#if UNITY_2022_3
++            else if (typeof(PhysicMaterial).IsAssignableFrom(resolvedType))
++            {
++                // Explicit so the documented defaults apply rather than the engine's.
++                asset = new PhysicMaterial
++                {
++                    dynamicFriction = 0.6f,
++                    staticFriction = 0.6f,
++                    bounciness = 0f,
++                };
++            }
++#else
+             else if (typeof(PhysicsMaterial).IsAssignableFrom(resolvedType))
+             {
+                 // Explicit so the documented defaults apply rather than the engine's.
+@@ -99,6 +115,7 @@ namespace Unity.Pipeline.Editor.Commands.Assets
+                     bounciness = 0f,
+                 };
+             }
++#endif
+             else
+             {
+                 // Other UnityEngine.Object subclasses with a public parameterless ctor.
+@@ -693,7 +710,11 @@ namespace Unity.Pipeline.Editor.Commands.Assets
+             if (typeName == "PhysicsMaterial" || typeName == "PhysicMaterial"
+                 || typeName == "UnityEngine.PhysicsMaterial" || typeName == "UnityEngine.PhysicMaterial")
+             {
++#if UNITY_2022_3
++                return typeof(PhysicMaterial);
++#else
+                 return typeof(PhysicsMaterial);
++#endif
+             }
+ 
+             var direct = Type.GetType(typeName, throwOnError: false);
