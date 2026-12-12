@@ -13,10 +13,6 @@ use crate::i18n::{t, tr};
 
 const REGISTRY_URL: &str = "https://download.packages.unity.com/com.unity.pipeline/";
 const PACKAGE_ID: &str = "com.unity.pipeline";
-/// 锁定版管线包：registry 本就有全量版本列表，这里只是给它挂固定的救急槽位
-/// （交互版本列表末尾）——registry 出了未审计的新版、补丁应用报错时选它救急。
-/// 审计通过新版后在此 bump（同助手包 ASSISTANTS_PINNED_ZIP_* 纪律）。
-const PINNED_PACKAGE_VERSION: &str = "1.1.0";
 /// 交互版本列表默认只展示的最新条数（新→旧取前 N）；`--all-versions` 展开
 /// 全部受支持版本。
 const PICK_VERSION_DEFAULT_SHOWN: usize = 4;
@@ -26,11 +22,6 @@ const PICK_VERSION_DEFAULT_SHOWN: usize = 4;
 const ASSISTANTS_API_URL: &str = "https://codely.tuanjie.cn/api/skills/perf-assistant";
 /// 元数据里附件 url 为相对路径（/skills/download/…）时拼接的站点根。
 const ASSISTANTS_SITE_BASE: &str = "https://codely.tuanjie.cn";
-/// 锁定版助手包 zip：无公开按版本 API（/versions、/history 均需登录 401），
-/// 用已验证可用的快照 URL 兜底——最新版编译报错时用户选它救急。
-/// 验收通过新版后在此换 URL 与 NAME。
-const ASSISTANTS_PINNED_ZIP_URL: &str = "https://codely.tuanjie.cn/skills/download/a6008bac-ca3d-4682-a3c7-174e328982d8/perf-assistant-ext-v0.8.3.zip";
-const ASSISTANTS_PINNED_ZIP_NAME: &str = "perf-assistant-ext-v0.8.3.zip";
 /// 垫片包名（build.rs 编译期校验同名）。asmdef 名 UnityTcp.Editor 才是硬约束。
 const SHIM_PACKAGE_ID: &str = "cn.tuanjie.codely.bridge.shim";
 /// 真桥包名：在项目里存在时垫片与之 asmdef/DLL GUID 重名，Unity 编译必炸。
@@ -49,6 +40,8 @@ const ASSISTANT_PACKAGE_IDS: &[&str] = &[
 // patches/*.patch（一个上游目标文件一个补丁，`@<序号>` 区分同文件的不同
 // 变体）；MANIFEST_JSON = patches/manifest.json 原文——补丁集（版本档）→
 // 生效起始版本 from → 整表应用的补丁文件清单（数组顺序即应用顺序）。
+// 锁定版 PINNED_PACKAGE_VERSION / ASSISTANTS_PINNED_ZIP_URL / ASSISTANTS_PINNED_ZIP_NAME
+// 同在 manifest 顶层登记，build.rs 校验后在此生成（缘由见 build.rs 的 ManifestFile）。
 include!(concat!(env!("OUT_DIR"), "/embedded_patches.rs"));
 
 const PATCHS_DIR_NAME: &str = "patchs";
@@ -504,8 +497,23 @@ struct PatchSetDef {
 /// Parsed `patches/manifest.json`: patch-set name → definition.
 type Manifest = std::collections::BTreeMap<String, PatchSetDef>;
 
+/// The manifest as written: the patch-set table plus the pinned entries build.rs
+/// turns into `PINNED_PACKAGE_VERSION` & co. They are fields here so serde keeps
+/// them out of the table.
+#[derive(Debug, Deserialize)]
+struct ManifestFile {
+    #[serde(flatten)]
+    sets: Manifest,
+    #[allow(dead_code)]
+    pinned: String,
+    #[allow(dead_code)]
+    pinned_assistants_zip: String,
+}
+
 fn parse_manifest() -> Result<Manifest> {
-    serde_json::from_str(MANIFEST_JSON).with_context(|| t("install.parse_manifest_failed"))
+    let file: ManifestFile =
+        serde_json::from_str(MANIFEST_JSON).with_context(|| t("install.parse_manifest_failed"))?;
+    Ok(file.sets)
 }
 
 /// Pick the patch set for a package version: the entry with the highest
@@ -877,7 +885,7 @@ fn maybe_install_assistants(
     downloads_dir: &Path,
 ) -> Result<Option<(usize, PathBuf)>> {
     // 版本选择：--no-assistants 跳过；--assistants=最新版（解析失败硬报错，脚本
-    // 路径无锁定退路）；交互=[1]最新（实时解析）/ [2]锁定（硬编码已验证版）/
+    // 路径无锁定退路）；交互=[1]最新（实时解析）/ [2]锁定（manifest 登记的已验证版）/
     // 回车跳过。最新版解析失败时提示里标不可用，锁定版照常可选（zip URL 不依
     // 赖 JSON）。--keep-cache 也得联网拿最新版文件名，只是免掉 zip 下载。
     let (zip_url, zip_name) = match opts.assistants {

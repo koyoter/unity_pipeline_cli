@@ -1072,3 +1072,10 @@ fn resolve_pick_numbers_map_to_shown_strings_to_all() {
     assert_eq!(resolve_pick("1.0.3", shown, &all, "1.2.0").unwrap(), "1.0.3");
     assert!(resolve_pick("9", shown, &all, "1.2.0").is_err());
 }
+
+/// 锁定版必须落在受支持区间内。地板检查放测试而不是 build.rs：build.rs 再抄一份
+/// 地板值就是第二个真相源；semver 合法性已由 build.rs 编译期把关。
+#[test]
+fn pinned_package_version_is_supported() {
+    assert!(is_supported_version(PINNED_PACKAGE_VERSION));
+}
