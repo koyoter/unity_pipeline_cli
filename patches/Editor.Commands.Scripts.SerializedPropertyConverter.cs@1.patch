@@ -1,0 +1,41 @@
+diff --git a/Editor/Commands/Scripts/SerializedPropertyConverter.cs b/Editor/Commands/Scripts/SerializedPropertyConverter.cs
+index 74b8f06..272b10e 100644
+--- a/Editor/Commands/Scripts/SerializedPropertyConverter.cs
++++ b/Editor/Commands/Scripts/SerializedPropertyConverter.cs
+@@ -121,9 +121,13 @@ namespace Unity.Pipeline.Editor.Commands.Scripts
+                 case SerializedPropertyType.LayerMask:
+                     prop.intValue = unchecked((int)ToMask(prop, value, LayerMask.NameToLayer, () => InternalEditorUtility.layers));
+                     break;
++#if UNITY_6000_0_OR_NEWER
++                // RenderingLayerMask (type and SerializedPropertyType value) arrived in Unity 6000.0;
++                // on 2022.3 such fields fall through to the unsupported-type error below.
+                 case SerializedPropertyType.RenderingLayerMask:
+                     prop.uintValue = ToMask(prop, value, RenderingLayerMask.NameToRenderingLayer, RenderingLayerMask.GetDefinedRenderingLayerNames);
+                     break;
++#endif
+                 case SerializedPropertyType.Character:
+                     prop.intValue = ToCharacter(prop, value);
+                     break;
+@@ -205,8 +209,10 @@ namespace Unity.Pipeline.Editor.Commands.Scripts
+                     return new { position = new { x = bi.position.x, y = bi.position.y, z = bi.position.z }, size = new { x = bi.size.x, y = bi.size.y, z = bi.size.z } };
+                 case SerializedPropertyType.LayerMask:
+                     return MaskToNames(unchecked((uint)prop.intValue), LayerMask.LayerToName, LayerMask.NameToLayer);
++#if UNITY_6000_0_OR_NEWER
+                 case SerializedPropertyType.RenderingLayerMask:
+                     return MaskToNames(prop.uintValue, RenderingLayerName, RenderingLayerMask.NameToRenderingLayer);
++#endif
+                 case SerializedPropertyType.Character:
+                     return ((char)prop.intValue).ToString();
+                 case SerializedPropertyType.Hash128:
+@@ -479,9 +485,11 @@ namespace Unity.Pipeline.Editor.Commands.Scripts
+                 : (long)bits;
+         }
+ 
++#if UNITY_6000_0_OR_NEWER
+         // RenderingLayerToName asserts on a layer past the ones the project lists.
+         private static string RenderingLayerName(int layer) =>
+             layer < RenderingLayerMask.GetRenderingLayerCount() ? RenderingLayerMask.RenderingLayerToName(layer) : "";
++#endif
+ 
+         private static uint ToMask(SerializedProperty prop, JToken value, Func<string, int> nameToLayer, Func<string[]> definedNames)
+         {
