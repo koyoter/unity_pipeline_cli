@@ -20,7 +20,7 @@ This tool adds capabilities the official CLI does not have (or only documents as
 
 | Enhancement | Official CLI | This tool |
 | :--- | :--- | :--- |
-| 🤖 **MCP bridge (headline)** | ❌ no MCP form | Editor and Player command catalogs are automatically exposed as MCP tools — pure forwarding with zero hard-coded names, compatible with package 0.6 → 1.1, plug-and-play for AI clients |
+| 🤖 **MCP bridge (headline)** | ❌ no MCP form | Editor and Player command catalogs are automatically exposed as MCP tools — pure forwarding with zero hard-coded names, compatible with package 0.6 → 1.2, plug-and-play for AI clients |
 | 📱 **Android Mono dynamic execution** | ❌ upstream compiles the Roslyn path out of Android, `script.eval` reports "Platform Not Supported" | ✅ enabled by a built-in patch |
 | 🧩 **Older Editor compatibility** | ❌ supports only some versions out of the box | ✅ built-in patches stably support Unity 2022.3 |
 | 🎮 **Fully managed Player debugging** | ✅ desktop: `--runtime`/`--runtime-path`; on Android you must handle adb forwarding and fetch the debug port/token yourself | ✅ those same flags plus `--adb <package>`: descriptor via run-as (port + token) → adb forward → self-healing after disconnects/app restarts, **zero manual steps**, shared by `command` and MCP |
@@ -77,7 +77,7 @@ Features:
 - While the Editor is not up yet, the tool list carries one local `editor_status` tool: the agent can check the Editor anytime and get "reconnect this MCP server" guidance (some hosts — Trae, as measured — do not act on the `tools/list_changed` notification); once the Editor connects, the tool disappears from the list again
 - Stale connections (Editor restart / domain reload) are re-discovered automatically; a busy Editor is retried honoring the server's `Retry-After` (up to 30 attempts); a modal dialog blocking the Editor fails fast and forwards the guidance the Editor published
 - Any command returning a PNG (the capture family) automatically comes back as MCP image content; any command carrying a `timeout` / `timeout_s` (seconds) argument has it honored end to end
-- Tool names derive from the server catalog (`asset.create`-style dotted full names), unique across groups; the MCP layer hard-codes no command names and works with package 0.6 → 1.1
+- Tool names derive from the server catalog (`asset.create`-style dotted full names), unique across groups; the MCP layer hard-codes no command names and works with package 0.6 → 1.2
 - Bearer tokens in any returned text are replaced with `[redacted]`
 - Speaks MCP protocol versions `2024-11-05` / `2025-03-26` / `2025-06-18`
 

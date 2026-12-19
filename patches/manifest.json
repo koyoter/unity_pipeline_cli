@@ -137,5 +137,30 @@
       "Editor.Previews.ScenePreview.ScenePreviewSettings.cs@2.patch",
       "Editor.Commands.AssistantToolBridge.cs@1.patch"
     ]
+  },
+  "1.2": {
+    "from": "1.2.0",
+    "patches": [
+      "Editor.Commands.Assets.AssetCommands.cs@2.patch",
+      "Editor.Commands.Materials.MaterialCommands.cs@1.patch",
+      "Runtime.Plugins.CodeAnalysis.UnityPipeline.Microsoft.CodeAnalysis.CSharp.dll.meta@2.patch",
+      "Runtime.Plugins.CodeAnalysis.UnityPipeline.Microsoft.CodeAnalysis.dll.meta@2.patch",
+      "Runtime.Plugins.CodeAnalysis.UnityPipeline.System.Collections.Immutable.dll.meta@3.patch",
+      "Runtime.Plugins.CodeAnalysis.UnityPipeline.System.Reflection.Metadata.dll.meta@3.patch",
+      "Runtime.Plugins.CodeAnalysis.UnityPipeline.System.Runtime.CompilerServices.Unsafe.dll.meta@3.patch",
+      "Editor.PipelineAnalytics.cs@5.patch",
+      "Editor.Console.EditorConsoleGroundTruth.cs@2.patch",
+      "Editor.Testing.PipelineTestRunner.cs@3.patch",
+      "Runtime.Compilation.RoslynCompilationService.cs@4.patch",
+      "Runtime.Compilation.EvalCodeCompiler.cs@3.patch",
+      "Runtime.Compilation.UnityApiCollector.cs@2.patch",
+      "Editor.EditorPipelineConfigEditor.cs@1.patch",
+      "Editor.Previews.ScenePreview.PreviewBuildCheck.cs@1.patch",
+      "Editor.Previews.ScenePreview.PreviewSceneUsage.cs@1.patch",
+      "Editor.Previews.ScenePreview.ScenePreviewEngine.cs@1.patch",
+      "Editor.Previews.ScenePreview.ScenePreviewSettings.cs@2.patch",
+      "Editor.Commands.AssistantToolBridge.cs@1.patch",
+      "Editor.Commands.Scripts.SerializedPropertyConverter.cs@1.patch"
+    ]
   }
 }

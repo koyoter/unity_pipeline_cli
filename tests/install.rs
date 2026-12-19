@@ -113,7 +113,7 @@ fn collect_patch_sources_orders_system_then_custom() {
 /// Version → patch-set selection against the real embedded manifest:
 /// cutoffs are prerelease-aware (`0.7.0-exp.1 < 0.7.0`), highest matching
 /// `from` wins, older versions fall to `legacy` (from `0.0.0`), and
-/// anything newer than the last cutoff sticks to it (1.2.0 → 1.1).
+/// anything newer than the last cutoff sticks to it (1.3.0 → 1.2).
 #[test]
 fn select_patch_set_matches_version_cutoffs() {
     let manifest = parse_manifest().unwrap();
@@ -145,6 +145,11 @@ fn select_patch_set_matches_version_cutoffs() {
     assert_eq!(set("1.1.0-exp.1"), "1.0");
     assert_eq!(set("1.1.0"), "1.1");
     assert_eq!(set("1.1.1"), "1.1");
+    // 1.2.0 likewise: prereleases sort below the cutoff, the release takes the 1.2 set
+    assert_eq!(set("1.2.0-pre.0"), "1.1");
+    assert_eq!(set("1.2.0-exp.1"), "1.1");
+    assert_eq!(set("1.2.0"), "1.2");
+    assert_eq!(set("1.2.1"), "1.2");
 }
 
 /// 最低版本门槛：0.6.0-exp.1 及以上保留，更低的（含 0.6.0-exp.0）和解析
@@ -368,6 +373,7 @@ fn embedded_patch_applies_to_cached_packages() {
             || patch_set == "0.10"
             || patch_set == "1.0"
             || patch_set == "1.1"
+            || patch_set == "1.2"
         {
             let meta_dir = dest.join("Runtime/Plugins/CodeAnalysis");
             let platform_block = |name: &str| -> Vec<String> {
@@ -529,7 +535,7 @@ fn embedded_patch_applies_to_cached_packages() {
         // 已有降级路径，2022.3 上 Scene Preview 因此整体走"无 profile"分支。
         // 1.1 档沿用同一方案：四个补丁与 1.0 档共享，ScenePreviewSettings 因上游删了
         // `using System.Linq` 而上下文漂移，换成 @2（意图不变）。TestRunner 同理为 @3。
-        if patch_set == "1.0" || patch_set == "1.1" {
+        if patch_set == "1.0" || patch_set == "1.1" || patch_set == "1.2" {
             let alias =
                 "using BuildProfile = Unity.Pipeline.Editor.Previews.ScenePreviewBuildProfileStub;";
             for rel in [
@@ -600,7 +606,7 @@ fn embedded_patch_applies_to_cached_packages() {
         // .meta 新增 defineConstraints `UNITY_EDITOR || !ENABLE_IL2CPP`），Android 扩守卫必须
         // 同步收紧成 `(UNITY_ANDROID && !ENABLE_IL2CPP)`——沿用裸 UNITY_ANDROID 会让 Android
         // IL2CPP 包引用不存在的程序集（离线编译实证 17 个 CS0234/CS0246）。
-        if patch_set == "1.1" {
+        if patch_set == "1.1" || patch_set == "1.2" {
             let android = "(UNITY_ANDROID && !ENABLE_IL2CPP)";
             let roslyn =
                 std::fs::read_to_string(dest.join("Runtime/Compilation/RoslynCompilationService.cs"))
@@ -672,6 +678,39 @@ fn embedded_patch_applies_to_cached_packages() {
                     && stub.contains("SendSessionStoppedIfStarted()")
                     && stub.ends_with("#endif\n"),
                 "#else 空实现应覆盖五成员调用面并以 #endif 收尾"
+            );
+        }
+
+        // 1.2 档：上游 1.2.0 的 EditorConsoleGroundTruth 新增编译后清理逻辑、
+        // RoslynCompilationService 新增 CSharp.Syntax using，@1/@3 上下文漂移换
+        // @2/@4（意图不变）；SerializedPropertyConverter 新增 Unity 6000.0 才有
+        // 的 RenderingLayerMask 类型与枚举值，未守卫会让 2022.3 编译炸，@1 把
+        // 两处 case 与 helper 括进 UNITY_6000_0_OR_NEWER。
+        if patch_set == "1.2" {
+            let ground =
+                std::fs::read_to_string(dest.join("Editor/Console/EditorConsoleGroundTruth.cs"))
+                    .unwrap();
+            assert!(
+                ground.contains("#if !UNITY_2022_3\n            ConsoleWindowUtility.consoleLogsChanged")
+                    && ground.contains("#if UNITY_2022_3\n            GetConsoleLogCounts(out var errors")
+                    && ground.contains("PruneCompilerMessages()"),
+                "2022.3 应走 LogEntries 反射计数，且保留 1.2 的编译后清理逻辑"
+            );
+            let converter = std::fs::read_to_string(
+                dest.join("Editor/Commands/Scripts/SerializedPropertyConverter.cs"),
+            )
+            .unwrap();
+            assert_eq!(
+                converter
+                    .matches("#if UNITY_6000_0_OR_NEWER\n                case SerializedPropertyType.RenderingLayerMask:")
+                    .count(),
+                1,
+                "set 侧 RenderingLayerMask case 应在 UNITY_6000_0_OR_NEWER 下"
+            );
+            assert!(
+                converter.contains("#if UNITY_6000_0_OR_NEWER\n                case SerializedPropertyType.RenderingLayerMask:\n                    return MaskToNames")
+                    && converter.contains("#if UNITY_6000_0_OR_NEWER\n        // RenderingLayerToName asserts"),
+                "get 侧 case 与 RenderingLayerName helper 应在 UNITY_6000_0_OR_NEWER 下"
             );
         }
     }
