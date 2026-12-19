@@ -712,6 +712,36 @@ fn embedded_patch_applies_to_cached_packages() {
                     && converter.contains("#if UNITY_6000_0_OR_NEWER\n        // RenderingLayerToName asserts"),
                 "get 侧 case 与 RenderingLayerName helper 应在 UNITY_6000_0_OR_NEWER 下"
             );
+
+            // 1.2.0 新文件 ScreenSpace.ToPanel 用了 Unity 6000.0 才有的 IPanel.scaledPixelsPerPoint，
+            // 2022.3 上让 Unity.Pipeline 整个编不过（CS1061）：@1 把它括进 UNITY_6000_0_OR_NEWER。
+            let screen_space =
+                std::fs::read_to_string(dest.join("Runtime/Commands/ScreenSpace.cs")).unwrap();
+            assert!(
+                screen_space.contains(
+                    "#if UNITY_6000_0_OR_NEWER\n            new Vector2(screenPoint.x, Size.y - screenPoint.y) / panel.scaledPixelsPerPoint;"
+                ),
+                "ScreenSpace 的 scaledPixelsPerPoint 应在 UNITY_6000_0_OR_NEWER 下"
+            );
+
+            // 1.2.0 起 runtime server 与 descriptor publisher 只编进桌面 Player（#if UNITY_EDITOR ||
+            // UNITY_STANDALONE），Android 上 --adb 读不到端口文件、eval 补丁成死代码：三个文件的
+            // 守卫全部扩成 || UNITY_ANDROID。
+            for (rel, gates) in [
+                ("Runtime/PlayerSupport/RuntimePipelineServer.cs", 1),
+                ("Runtime/PlayerSupport/RuntimePipelineDriver.cs", 7),
+                (
+                    "Runtime/PipelineService/PipelineServiceDescriptor/PipelineDescriptorPublisher.cs",
+                    3,
+                ),
+            ] {
+                let text = std::fs::read_to_string(dest.join(rel)).unwrap();
+                assert_eq!(
+                    text.matches("|| UNITY_ANDROID").count(),
+                    gates,
+                    "{rel} 的桌面守卫应全部扩到 Android"
+                );
+            }
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);

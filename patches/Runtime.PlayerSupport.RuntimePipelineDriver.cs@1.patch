@@ -1,0 +1,67 @@
+diff --git a/Runtime/PlayerSupport/RuntimePipelineDriver.cs b/Runtime/PlayerSupport/RuntimePipelineDriver.cs
+index 427a446..6f97ab9 100644
+--- a/Runtime/PlayerSupport/RuntimePipelineDriver.cs
++++ b/Runtime/PlayerSupport/RuntimePipelineDriver.cs
+@@ -35,7 +35,7 @@
+         // disable the overlay.
+         private const bool ShowReloadOverlay = true;
+ 
+-#if UNITY_EDITOR || UNITY_STANDALONE
++#if UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID
+         private RuntimePipelineServer m_Server;
+ #else
+         // Device players carry no server, so method reload gets a dispatcher of its own.
+@@ -58,7 +58,7 @@
+         // restore runs even if the listener already died.
+         private bool m_RunInBackgroundOverridden;
+ 
+-#if UNITY_EDITOR || UNITY_STANDALONE
++#if UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID
+         /// <summary>Get the runtime server instance if it's running.</summary>
+         internal RuntimePipelineServer Server => m_Server;
+ 
+@@ -133,7 +133,7 @@
+ 
+         void Start()
+         {
+-#if UNITY_EDITOR || UNITY_STANDALONE
++#if UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID
+             if (m_Config != null && m_Config.autoStart)
+             {
+                 StartServer();
+@@ -345,7 +345,7 @@
+             // reported fps reflects real frame pacing regardless of Time.timeScale.
+             FrameStatsSampler.Shared?.Sample(Time.unscaledDeltaTime);
+ 
+-#if UNITY_EDITOR || UNITY_STANDALONE
++#if UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID
+             // Pump this server's own dispatcher for main-thread operations (player builds have no
+             // EditorApplication.update to auto-pump it).
+             m_Server?.Dispatcher.ProcessWorkQueue(CurrentMaxWorkItemsPerFrame);
+@@ -372,7 +372,7 @@
+         void OnDestroy()
+         {
+             StopServer();
+-#if !(UNITY_EDITOR || UNITY_STANDALONE)
++#if !(UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID)
+             if (MethodReloadRegistry.Dispatcher == m_ReloadDispatcher)
+                 MethodReloadRegistry.Dispatcher = null;
+             m_ReloadDispatcher.Shutdown();
+@@ -664,7 +664,7 @@
+         /// <summary>Manually start the Pipeline server.</summary>
+         public void StartServer()
+         {
+-#if !(UNITY_EDITOR || UNITY_STANDALONE)
++#if !(UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID)
+             PipelineLog.Warning("The runtime server runs only in desktop players.");
+ #else
+             if (m_Server != null && m_Server.IsRunning)
+@@ -741,7 +741,7 @@
+         /// <summary>Manually stop the Pipeline server.</summary>
+         public void StopServer()
+         {
+-#if UNITY_EDITOR || UNITY_STANDALONE
++#if UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID
+             try
+             {
+                 if (m_Server != null && m_Server.IsRunning)

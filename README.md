@@ -151,6 +151,8 @@ Player 端 runtime server 暴露一组 runtime 指令（0.9.1 为 18 条，0.10 
 
 调动态逻辑优先走 `script.methodreload`（全后端可用）；`script.eval` 在桌面 Mono 与 Android Mono dev 构建可用（Android 依赖本工具补丁）。
 
+包 1.2.0 起，上游只给桌面 Player 编入 runtime server（设备 Player 一律不编），本工具补丁把 Android 加回该守卫——上表 Android 两列照旧；**iOS 等其他设备平台请改用包 1.1.x 及更早**。
+
 <a id="android-troubleshooting-quick-reference"></a>
 ### Android 排障速查
 
