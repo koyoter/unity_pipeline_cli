@@ -148,6 +148,8 @@ The player's runtime server exposes 18 runtime commands, but **capability tiers 
 
 Prefer `script.methodreload` for dynamic logic (works on every backend); `script.eval` is usable on desktop Mono and — via this tool's patch — Android Mono dev builds.
 
+From package 1.2.0 on, upstream compiles the runtime server into desktop players only (no device player at all); this tool's patch adds Android back to that guard, so both Android columns above still hold — **for iOS and other device platforms, use package 1.1.x or earlier**.
+
 ### Android troubleshooting quick reference
 
 - Rebuild as a development build (with this tool's `build.run`, pass `options: ["Development", "AllowDebugging"]` — otherwise the package is not debuggable)

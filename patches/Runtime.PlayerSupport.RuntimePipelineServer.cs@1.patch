@@ -1,0 +1,12 @@
+diff --git a/Runtime/PlayerSupport/RuntimePipelineServer.cs b/Runtime/PlayerSupport/RuntimePipelineServer.cs
+index ccdffca..b98f812 100644
+--- a/Runtime/PlayerSupport/RuntimePipelineServer.cs
++++ b/Runtime/PlayerSupport/RuntimePipelineServer.cs
+@@ -1,5 +1,5 @@
+-// Local desktop workflows only: device players never carry the runtime server.
+-#if UNITY_EDITOR || UNITY_STANDALONE
++// Upstream ships the server to desktop players only; UNITY_ANDROID is added back by this tool's patch.
++#if UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID
+ using System;
+ using Unity.Pipeline.Config;
+ using Unity.Pipeline.Security;

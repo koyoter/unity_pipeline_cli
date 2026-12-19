@@ -1,0 +1,17 @@
+diff --git a/Runtime/Commands/ScreenSpace.cs b/Runtime/Commands/ScreenSpace.cs
+index f571f5f..1ec410e 100644
+--- a/Runtime/Commands/ScreenSpace.cs
++++ b/Runtime/Commands/ScreenSpace.cs
+@@ -46,6 +46,12 @@
+         /// <param name="screenPoint">Screen pixels, origin bottom-left.</param>
+         /// <returns>The panel position, origin top-left.</returns>
+         internal static Vector2 ToPanel(IPanel panel, Vector2 screenPoint) =>
++#if UNITY_6000_0_OR_NEWER
+             new Vector2(screenPoint.x, Size.y - screenPoint.y) / panel.scaledPixelsPerPoint;
++#else
++            // IPanel.scaledPixelsPerPoint arrived in Unity 6000.0. Older editors expose no per-panel
++            // scale to divide by, so assume an unscaled panel: exact at scale 1.
++            new Vector2(screenPoint.x, Size.y - screenPoint.y);
++#endif
+     }
+ }

@@ -1,0 +1,28 @@
+diff --git a/Runtime/PipelineService/PipelineServiceDescriptor/PipelineDescriptorPublisher.cs b/Runtime/PipelineService/PipelineServiceDescriptor/PipelineDescriptorPublisher.cs
+index 251b660..9473a24 100644
+--- a/Runtime/PipelineService/PipelineServiceDescriptor/PipelineDescriptorPublisher.cs
++++ b/Runtime/PipelineService/PipelineServiceDescriptor/PipelineDescriptorPublisher.cs
+@@ -29,7 +29,7 @@
+ #endif
+     static partial class PipelineDescriptorPublisher
+     {
+-#if UNITY_6000_5_OR_NEWER && (UNITY_EDITOR || UNITY_STANDALONE)
++#if UNITY_6000_5_OR_NEWER && (UNITY_EDITOR || UNITY_STANDALONE || UNITY_ANDROID)
+         [OnCodeUnloading]
+ #if UNITY_EDITOR
+         static void OnCodeUnloading() => Release();
+@@ -53,11 +53,11 @@
+             UnityEditor.EditorApplication.quitting += Stop;
+             Start();
+         }
+-// A device player publishes no descriptor: nothing local could connect, and its bundle may be read-only.
+-#elif UNITY_STANDALONE && UNITY_6000_5_OR_NEWER
++// Other device players publish no descriptor: nothing local could connect, and their bundle may be read-only.
++#elif (UNITY_STANDALONE || UNITY_ANDROID) && UNITY_6000_5_OR_NEWER
+         [OnCodeInitializing]
+         static void OnCodeInitializing() => Start();
+-#elif UNITY_STANDALONE
++#elif UNITY_STANDALONE || UNITY_ANDROID
+         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+         static void OnPlayerLoaded()
+         {
