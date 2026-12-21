@@ -1,0 +1,62 @@
+diff --git a/Runtime/Commands/RuntimeHitTest.cs b/Runtime/Commands/RuntimeHitTest.cs
+index 0b9c8cf..9b41ed3 100644
+--- a/Runtime/Commands/RuntimeHitTest.cs
++++ b/Runtime/Commands/RuntimeHitTest.cs
+@@ -138,6 +138,31 @@ namespace Unity.Pipeline.Runtime.Commands
+             return false;
+         }
+ 
++        // PanelRaycaster only exists when uGUI was compiled with PACKAGE_UITOOLKIT (the
++        // com.unity.modules.uielements module present). In a project that has uGUI without that
++        // module the type is absent from UnityEngine.UI, and naming it here is CS0246, which
++        // stops Unity.Pipeline compiling at all. Resolve it by name instead: when it is absent
++        // there are no panel raycasters to order against, and when it is present the components
++        // still take part in EventSystem.RaycastAll, so panel hits keep their module-order place.
++        private static readonly System.Type s_PanelRaycasterType =
++            System.Type.GetType("UnityEngine.UIElements.PanelRaycaster, UnityEngine.UI");
++
++        private static readonly System.Reflection.PropertyInfo s_PanelRaycasterPanel =
++            s_PanelRaycasterType?.GetProperty("panel");
++
++        private static bool IsPanelRaycaster(BaseRaycaster raycaster) =>
++            s_PanelRaycasterType != null && s_PanelRaycasterType.IsInstanceOfType(raycaster);
++
++        private static IPanel PanelOf(BaseRaycaster raycaster) =>
++            s_PanelRaycasterPanel?.GetValue(raycaster) as IPanel;
++
++        private static IEnumerable<BaseRaycaster> PanelRaycasters()
++        {
++            foreach (var raycaster in PipelineUtils.FindObjectsByType<BaseRaycaster>())
++                if (IsPanelRaycaster(raycaster))
++                    yield return raycaster;
++        }
++
+         // A panel raycaster needs the input module mid-update, so each screen-space panel is picked here and
+         // placed among the other hits by the module order the EventSystem sorts by.
+         private static void PickThroughEventSystem(EventSystem eventSystem, Vector2 screenPoint, List<RuntimePanels.Host> hosts, List<PointerHit> hits, bool includePanels)
+@@ -147,13 +172,13 @@ namespace Unity.Pipeline.Runtime.Commands
+             var ordered = new List<(BaseRaycaster Module, PointerHit Hit)>();
+             foreach (var result in results)
+             {
+-                var hit = result.module is PanelRaycaster ? null : Describe(result, hosts);
++                var hit = IsPanelRaycaster(result.module) ? null : Describe(result, hosts);
+                 if (hit != null)
+                     ordered.Add((result.module, hit));
+             }
+-            foreach (var raycaster in includePanels ? PipelineUtils.FindObjectsByType<PanelRaycaster>() : Array.Empty<PanelRaycaster>())
++            foreach (var raycaster in includePanels ? PanelRaycasters() : Array.Empty<BaseRaycaster>())
+             {
+-                var panel = raycaster.panel;
++                var panel = PanelOf(raycaster);
+                 if (!raycaster.isActiveAndEnabled || panel == null || !IsOnMainScreen(SettingsOf(panel, hosts)))
+                     continue;
+                 var element = PickIn(panel, screenPoint);
+@@ -217,7 +242,7 @@ namespace Unity.Pipeline.Runtime.Commands
+             var eventData = new PointerEventData(null) { position = screenPoint };
+             foreach (var raycaster in PipelineUtils.FindObjectsByType<BaseRaycaster>())
+             {
+-                if (raycaster is PanelRaycaster || !raycaster.isActiveAndEnabled)
++                if (IsPanelRaycaster(raycaster) || !raycaster.isActiveAndEnabled)
+                     continue;
+                 results.Clear();
+                 raycaster.Raycast(eventData, results);

@@ -162,6 +162,7 @@
       "Editor.Commands.AssistantToolBridge.cs@1.patch",
       "Editor.Commands.Scripts.SerializedPropertyConverter.cs@1.patch",
       "Runtime.Commands.ScreenSpace.cs@1.patch",
+      "Runtime.Commands.RuntimeHitTest.cs@1.patch",
       "Runtime.PlayerSupport.RuntimePipelineServer.cs@1.patch",
       "Runtime.PlayerSupport.RuntimePipelineDriver.cs@1.patch",
       "Runtime.PipelineService.PipelineServiceDescriptor.PipelineDescriptorPublisher.cs@1.patch"

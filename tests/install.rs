@@ -724,6 +724,25 @@ fn embedded_patch_applies_to_cached_packages() {
                 "ScreenSpace 的 scaledPixelsPerPoint 应在 UNITY_6000_0_OR_NEWER 下"
             );
 
+            // 1.2.0 新文件 RuntimeHitTest 直接命名 PanelRaycaster，但该类型在 uGUI 里被
+            // PACKAGE_UITOOLKIT（com.unity.modules.uielements 的 version define）守卫：有 uGUI
+            // 却没该 module 的项目里类型不存在，CS0246。@1 改为按全名反射解析，三处使用点
+            // 不再直接命名该类型。
+            let hit_test =
+                std::fs::read_to_string(dest.join("Runtime/Commands/RuntimeHitTest.cs")).unwrap();
+            assert!(
+                hit_test.contains(
+                    "Type.GetType(\"UnityEngine.UIElements.PanelRaycaster, UnityEngine.UI\")"
+                ) && hit_test.matches("IsPanelRaycaster(").count() == 4,
+                "RuntimeHitTest 应反射解析 PanelRaycaster（定义 1 处 + 使用 3 处）"
+            );
+            assert!(
+                !hit_test.contains("is PanelRaycaster")
+                    && !hit_test.contains("FindObjectsByType<PanelRaycaster>")
+                    && !hit_test.contains("Array.Empty<PanelRaycaster>"),
+                "RuntimeHitTest 不应再直接命名 PanelRaycaster 类型"
+            );
+
             // 1.2.0 起 runtime server 与 descriptor publisher 只编进桌面 Player（#if UNITY_EDITOR ||
             // UNITY_STANDALONE），Android 上 --adb 读不到端口文件、eval 补丁成死代码：三个文件的
             // 守卫全部扩成 || UNITY_ANDROID。
