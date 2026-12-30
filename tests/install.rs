@@ -1118,21 +1118,21 @@ fn resolve_pick_last_slot_returns_pinned_version() {
 #[test]
 fn resolve_pick_accepts_pinned_name_off_list_and_empty_defaults() {
     // 只放比锁定版更新的版本，前提（锁定版不在列表里）显式断言。
-    let versions: Vec<String> = ["1.3.0", "1.2.0"].iter().map(|s| s.to_string()).collect();
+    let versions: Vec<String> = ["1.4.0", "1.3.0"].iter().map(|s| s.to_string()).collect();
     assert!(
         !versions.iter().any(|v| v == PINNED_PACKAGE_VERSION),
         "前提：锁定版不在过滤列表里"
     );
     assert_eq!(
-        resolve_pick(PINNED_PACKAGE_VERSION, &versions, &versions, "1.3.0").unwrap(),
+        resolve_pick(PINNED_PACKAGE_VERSION, &versions, &versions, "1.4.0").unwrap(),
         PINNED_PACKAGE_VERSION
     );
     assert_eq!(
-        resolve_pick("3", &versions, &versions, "1.3.0").unwrap(),
+        resolve_pick("3", &versions, &versions, "1.4.0").unwrap(),
         PINNED_PACKAGE_VERSION
     );
-    assert_eq!(resolve_pick("  ", &versions, &versions, "1.3.0").unwrap(), "1.3.0");
-    assert_eq!(resolve_pick("1", &versions, &versions, "1.3.0").unwrap(), "1.3.0");
+    assert_eq!(resolve_pick("  ", &versions, &versions, "1.4.0").unwrap(), "1.4.0");
+    assert_eq!(resolve_pick("1", &versions, &versions, "1.4.0").unwrap(), "1.4.0");
 }
 
 /// 越界数字与未知串仍报 invalid_choice。
