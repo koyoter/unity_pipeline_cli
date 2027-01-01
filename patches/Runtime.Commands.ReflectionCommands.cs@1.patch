@@ -1,0 +1,699 @@
+diff --git a/Runtime/Commands/ReflectionCommands.cs b/Runtime/Commands/ReflectionCommands.cs
+new file mode 100644
+index 0000000..1e2c845
+--- /dev/null
++++ b/Runtime/Commands/ReflectionCommands.cs
+@@ -0,0 +1,693 @@
++using System;
++using System.Collections;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using System.Reflection;
++using System.Text;
++using Newtonsoft.Json;
++using Newtonsoft.Json.Linq;
++using Unity.Pipeline;
++using Unity.Pipeline.Commands;
++#if UNITY_EDITOR
++using UnityEditor.Build;            // IUnityLinkerProcessor 在 6000.5 起属于此命名空间；旧版随下面两个 using 一起可见
++using UnityEditor.Build.Reporting;
++using UnityEditor.UnityLinker;
++#endif
++#if UNITY_6000_5_OR_NEWER
++using Unity.Scripting.LifecycleManagement;
++#endif
++using UnityEngine;
++
++namespace Unity.Pipeline.Runtime.Commands
++{
++    /// <summary>
++    /// 通用反射端点（CLI 补丁新增，上游没有）：按名字找类型、列成员、读写字段/属性、调用方法，
++    /// 全部走 System.Reflection。主要给 IL2CPP Player 用——那里没有 JIT、<c>script eval</c> 不可用，
++    /// 但包里已有的代码都能反射调到；Editor 与 Mono Player 同样暴露，协议一致。
++    ///
++    /// 参数与返回值的 JSON 约定：标量内联；枚举用名字；<see cref="Type"/> 用全名；结构体与普通类用 JSON 对象
++    /// （Newtonsoft 反序列化）；所有引用类型的结果（含 <see cref="UnityEngine.Object"/>）进句柄表，以整数
++    /// handle 回传，之后按 handle 传入。v1 不做：泛型方法、ref/out 参数、委托参数、事件、索引器。
++    ///
++    /// IL2CPP 边界：只能调到没被裁剪的成员（Minimal 档也会裁 UnityEngine/.NET 里游戏没引用的代码）。
++    /// 成员找不到时报 NotFound 并提示降 stripping 或 <c>reflect preserve</c> 后重新构建。
++    /// 全部命令主线程执行，句柄表不加锁。
++    /// </summary>
++#if UNITY_6000_5_OR_NEWER
++    [NoAutoStaticsCleanup]
++#endif
++    static class ReflectionCommands
++    {
++        const string Group = "reflect";
++        const BindingFlags Lookup = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
++
++        // ponytail: 进程级句柄表、FIFO 淘汰，不按对象去重；同一对象反复返回会占多个坑，超过 MaxHandles 个后最老的失效。要稳定句柄再加引用去重 / reflect release
++        const int MaxHandles = 1024;
++        const int MaxItems = 1000;
++        static readonly Dictionary<int, object> s_Handles = new Dictionary<int, object>();
++        static readonly Queue<int> s_HandleOrder = new Queue<int>();
++        static int s_NextHandle = 1;
++
++        [CliGroupCommand(Group, "List loaded types whose full name contains the given text (case-insensitive). Use it to get the exact full name the other reflect commands take.", MainThreadRequired = true, Tags = new[] { "runtime/reflect" }, Effect = CommandEffect.ReadOnly)]
++        internal static ExitCode FindType(CommandContext cmd,
++            [CliArg("name", "Text to match anywhere in the type's full name", Required = true)] string name,
++            [CliArg("limit", "Most types to return")] int limit = 50)
++        {
++            var types = new JArray();
++            var truncated = false;
++            foreach (var t in AllTypes())
++            {
++                if (t.FullName.IndexOf(name, StringComparison.OrdinalIgnoreCase) < 0) continue;
++                if (types.Count >= limit) { truncated = true; break; }
++                types.Add(new JObject { ["type"] = t.FullName, ["assembly"] = t.Assembly.GetName().Name });
++            }
++
++            if (types.Count == 0)
++            {
++                cmd.Log.Error(TypeNotFound(name));
++                return ExitCode.NotFound;
++            }
++            cmd.Result.Write(new JObject { ["count"] = types.Count, ["truncated"] = truncated, ["types"] = types });
++            return ExitCode.Success;
++        }
++
++        [CliGroupCommand(Group, "List the fields, properties, methods and constructors of a type with their signatures. Methods named get_/set_/op_ are accessors and omitted.", MainThreadRequired = true, Tags = new[] { "runtime/reflect" }, Effect = CommandEffect.ReadOnly)]
++        internal static ExitCode Members(CommandContext cmd,
++            [CliArg("type", "Full type name", Required = true)] string type,
++            [CliArg("declared-only", "Only members the type declares itself, not inherited ones")] bool declaredOnly = true,
++            [CliArg("non-public", "Include private and internal members")] bool nonPublic = false)
++        {
++            var error = ResolveType(type, out var t);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++
++            var flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static;
++            if (nonPublic) flags |= BindingFlags.NonPublic;
++            if (declaredOnly) flags |= BindingFlags.DeclaredOnly;
++
++            var fields = new JArray();
++            foreach (var f in t.GetFields(flags))
++            {
++                if (f.Name.StartsWith("<", StringComparison.Ordinal)) continue; // 自动属性的 backing field，属性已列出
++                fields.Add(new JObject { ["name"] = f.Name, ["type"] = f.FieldType.Name, ["static"] = f.IsStatic });
++            }
++
++            var properties = new JArray();
++            foreach (var p in t.GetProperties(flags))
++            {
++                if (p.GetIndexParameters().Length > 0) continue;
++                properties.Add(new JObject
++                {
++                    ["name"] = p.Name,
++                    ["type"] = p.PropertyType.Name,
++                    ["static"] = p.GetGetMethod(true)?.IsStatic == true,
++                    ["read"] = p.CanRead,
++                    ["write"] = p.CanWrite,
++                });
++            }
++
++            var methods = new JArray();
++            foreach (var m in t.GetMethods(flags))
++            {
++                if (m.IsSpecialName) continue; // 属性访问器 / 运算符 / 事件 add_ remove_
++                methods.Add(new JObject
++                {
++                    ["signature"] = Signature(m),
++                    ["generic"] = m.ContainsGenericParameters,
++                    ["returns"] = m.ReturnType.FullName,
++                });
++            }
++
++            var constructors = new JArray();
++            foreach (var c in t.GetConstructors(flags))
++            {
++                if (c.IsStatic) continue; // 同上：静态构造函数不是可调用的重载
++                constructors.Add(new JObject { ["signature"] = Signature(c) });
++            }
++
++            cmd.Result.Write(new JObject
++            {
++                ["type"] = t.FullName,
++                ["assembly"] = t.Assembly.GetName().Name,
++                ["fields"] = fields,
++                ["properties"] = properties,
++                ["methods"] = methods,
++                ["constructors"] = constructors,
++            });
++            return ExitCode.Success;
++        }
++
++        [CliGroupCommand(Group, "Read a static or instance field or property through reflection, following a dotted member path such as Health.CurrentHealth. Without target the path must start at a static member.", MainThreadRequired = true, Tags = new[] { "runtime/reflect" }, Effect = CommandEffect.ReadOnly)]
++        internal static ExitCode Get(CommandContext cmd,
++            [CliArg("type", "Full name of the type that declares the first path segment", Required = true)] string type,
++            [CliArg("member", "Member path", Required = true)] string member,
++            [CliArg("target", "Handle of the instance to read from (omit for static members)")] int? target = null,
++            [CliArg("target-type", "Instead of target: full name of a UnityEngine.Object type; its first live instance is used")] string targetType = null)
++        {
++            var error = ResolveType(type, out var t);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++            error = ResolveTarget(target, targetType, out var instance);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++            error = Walk(member, t, instance, out _, out _, out var value, out _);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++
++            cmd.Result.Write(ToJson(value, 2));
++            return ExitCode.Success;
++        }
++
++        [CliGroupCommand(Group, "Write a static or instance field or property through reflection (property setters count). A parent that is a value type is a copy, so set the whole value-typed member instead of a field inside it.", MainThreadRequired = true, Tags = new[] { "runtime/reflect" }, Effect = CommandEffect.Destructive)]
++        internal static ExitCode Set(CommandContext cmd,
++            [CliArg("type", "Full name of the type that declares the first path segment", Required = true)] string type,
++            [CliArg("member", "Member path", Required = true)] string member,
++            [CliArg("value", "New value in the member's own JSON form (number, string, enum name, object for a struct)", Required = true)] JToken value,
++            [CliArg("target", "Handle of the instance to write to (omit for static members)")] int? target = null,
++            [CliArg("target-type", "Instead of target: full name of a UnityEngine.Object type; its first live instance is used")] string targetType = null)
++        {
++            var error = ResolveType(type, out var t);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++            error = ResolveTarget(target, targetType, out var instance);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++            error = Walk(member, t, instance, out var leaf, out var container, out _, out var depth);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++
++            if (depth > 1 && container != null && container.GetType().IsValueType)
++            {
++                cmd.Log.Error($"'{member}': the parent is a value type, so this write would only touch a copy. Set the whole value-typed member instead.");
++                return ExitCode.InvalidUsage;
++            }
++
++            var memberType = leaf is PropertyInfo property ? property.PropertyType : ((FieldInfo)leaf).FieldType;
++            error = Coerce(value, memberType, out var converted);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.InvalidUsage; }
++
++            try
++            {
++                if (leaf is PropertyInfo p) p.SetValue(container, converted, null);
++                else ((FieldInfo)leaf).SetValue(container, converted);
++            }
++            catch (TargetInvocationException e)
++            {
++                cmd.Log.Error(e.InnerException?.Message ?? e.Message);
++                return ExitCode.Failed;
++            }
++
++            cmd.Result.Write(new JObject { ["set"] = member, ["to"] = ToJson(converted, 2) });
++            return ExitCode.Success;
++        }
++
++        [CliGroupCommand(Group, "Invoke a static or instance method through reflection; method \"new\" calls a constructor. Works on IL2CPP for every member that survived stripping. args are positional JSON: numbers/strings/bools inline, enums by name, Type by full name, structs and plain classes as JSON objects, UnityEngine.Object and other reference types by integer handle from an earlier result. Overloads are picked by argument count and convertibility.", MainThreadRequired = true, Tags = new[] { "runtime/reflect" }, Effect = CommandEffect.Destructive)]
++        internal static ExitCode Invoke(CommandContext cmd,
++            [CliArg("type", "Full name of the type that declares the method", Required = true)] string type,
++            [CliArg("method", "Method name, or \"new\" for a constructor", Required = true)] string method,
++            [CliArg("target", "Handle of the instance to call on (omit for static members)")] int? target = null,
++            [CliArg("target-type", "Instead of target: full name of a UnityEngine.Object type; its first live instance is used")] string targetType = null,
++            [CliArg("args", "Positional arguments as a JSON array (the same array written as a string is accepted too)")] JArray args = null)
++        {
++            var error = ResolveType(type, out var t);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++            error = ResolveTarget(target, targetType, out var instance);
++            if (error != null) { cmd.Log.Error(error); return ExitCode.NotFound; }
++            if (TargetMismatch(t, instance) is string mismatch)
++            {
++                cmd.Log.Error(mismatch);
++                return ExitCode.InvalidUsage;
++            }
++
++            var isNew = method == "new" || method == ".ctor";
++            var candidates = isNew
++                ? t.GetConstructors(Lookup).Where(c => !c.IsStatic).Cast<MethodBase>().ToList() // Lookup 带 NonPublic|Static 会把 .cctor 也数进来
++                : t.GetMethods(Lookup).Where(m => string.Equals(m.Name, method, StringComparison.Ordinal)).Cast<MethodBase>().ToList();
++            if (candidates.Count == 0)
++            {
++                cmd.Log.Error($"{t.FullName} has no {(isNew ? "constructor" : $"method named '{method}'")}. It may not exist, or the stripper removed it (lower Managed Stripping Level, or reflect preserve its assembly and rebuild).");
++                return ExitCode.NotFound;
++            }
++
++            if (!TryPick(candidates, instance, args, out var pick, out var values, out error))
++            {
++                cmd.Log.Error(error);
++                return ExitCode.InvalidUsage;
++            }
++
++            object result;
++            try
++            {
++                // 构造函数走 ConstructorInfo.Invoke(args)：MethodBase.Invoke(null, …) 在 .NET 上会被当成「实例方法没给目标」
++                result = pick is ConstructorInfo ctor ? ctor.Invoke(values) : ((MethodInfo)pick).Invoke(instance, values);
++            }
++            catch (TargetInvocationException e)
++            {
++                var inner = e.InnerException ?? e;
++                cmd.Log.Error($"{inner.GetType().FullName}: {inner.Message}\n{inner.StackTrace}");
++                return ExitCode.Failed;
++            }
++
++            cmd.Result.Write(pick is MethodInfo called && called.ReturnType == typeof(void)
++                ? new JObject { ["void"] = true }
++                : ToJson(result, 2));
++            return ExitCode.Success;
++        }
++
++#if UNITY_EDITOR
++        public const string LinkXmlRelativePath = "ProjectSettings/Packages/com.unity.pipeline/Reflection.link.xml";
++
++        public static string LinkXmlPath =>
++            Path.GetFullPath(Path.Combine(Application.dataPath, "..", LinkXmlRelativePath));
++
++        [CliGroupCommand(Group, "Rewrite " + "ProjectSettings/Packages/com.unity.pipeline/Reflection.link.xml" + " with exactly the given assemblies, each preserved whole in every build while the file exists, so reflect reaches members the game itself never references. Rebuild the player after changing it. delete=true removes the file instead.", MainThreadRequired = true, Tags = new[] { "runtime/reflect", "build" }, Effect = CommandEffect.Idempotent)]
++        internal static ExitCode Preserve(CommandContext cmd,
++            [CliArg("assemblies", "Assembly names to keep whole, e.g. UnityEngine.ParticleSystemModule, Assembly-CSharp. Replaces the list in the file.")] string[] assemblies = null,
++            [CliArg("delete", "Remove the file instead of writing it")] bool delete = false)
++        {
++            var path = LinkXmlPath;
++            if (delete)
++            {
++                var existed = File.Exists(path);
++                if (existed) File.Delete(path);
++                cmd.Result.Write(new JObject { ["deleted"] = existed, ["path"] = LinkXmlRelativePath });
++                return ExitCode.Success;
++            }
++
++            if (assemblies == null || assemblies.Length == 0)
++            {
++                cmd.Log.Error("Pass assemblies, or delete=true.");
++                return ExitCode.InvalidUsage;
++            }
++
++            var names = assemblies.Distinct().ToArray();
++            Directory.CreateDirectory(Path.GetDirectoryName(path));
++            var xml = new StringBuilder("<!-- Written by `reflect preserve`; replaced wholesale on every call. -->\n<linker>\n");
++            foreach (var name in names)
++            {
++                xml.Append("  <assembly fullname=\"").Append(Escape(name)).Append("\" preserve=\"all\" ignoreIfMissing=\"1\"/>\n");
++            }
++            xml.Append("</linker>\n");
++            File.WriteAllText(path, xml.ToString());
++
++            // 名字写错时 UnityLinker 只会静默忽略（ignoreIfMissing），所以这里对照已加载程序集给出提示。
++            var loaded = new HashSet<string>(PipelineUtils.GetLoadedAssemblies().Select(a => a.GetName().Name));
++            cmd.Result.Write(new JObject
++            {
++                ["path"] = LinkXmlRelativePath,
++                ["assemblies"] = new JArray(names),
++                ["unknown"] = new JArray(names.Where(n => !loaded.Contains(n))),
++                ["note"] = "rebuild the player to apply",
++            });
++            return ExitCode.Success;
++        }
++
++        /// <summary>构建时把 Reflection.link.xml 交给 UnityLinker（与上游 MethodReload.link.xml 同一机制）；文件不存在就什么都不交。</summary>
++        class ReflectionLinkXml : IUnityLinkerProcessor
++        {
++            public int callbackOrder => 0;
++
++            public string GenerateAdditionalLinkXmlFile(BuildReport report, UnityLinkerBuildPipelineData data) =>
++                File.Exists(LinkXmlPath) ? LinkXmlPath : string.Empty;
++        }
++
++        static string Escape(string s) =>
++            s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
++#endif
++
++        // ---- 类型与目标解析 -------------------------------------------------------------------------
++
++        static IEnumerable<Type> AllTypes()
++        {
++            foreach (var assembly in PipelineUtils.GetLoadedAssemblies())
++            {
++                Type[] types;
++                try { types = assembly.GetTypes(); }
++                catch (ReflectionTypeLoadException e) { types = e.Types; }
++                if (types == null) continue;
++                foreach (var type in types)
++                {
++                    if (type != null && type.FullName != null) yield return type;
++                }
++            }
++        }
++
++        // 全名精确匹配优先；否则按叶子名找，唯一才认——多个就列出来让调用方写全名。
++        static string ResolveType(string name, out Type type)
++        {
++            var exact = new List<Type>();
++            var simple = new List<Type>();
++            foreach (var t in AllTypes())
++            {
++                if (t.FullName == name) exact.Add(t);
++                else if (t.Name == name) simple.Add(t);
++            }
++
++            var found = exact.Count > 0 ? exact : simple;
++            if (found.Count == 1)
++            {
++                type = found[0];
++                return null;
++            }
++            type = null;
++            return found.Count == 0
++                ? TypeNotFound(name)
++                : $"'{name}' matches {found.Count} types; disambiguate: {string.Join(", ", found.Select(t => $"{t.FullName} ({t.Assembly.GetName().Name})"))}";
++        }
++
++        static string TypeNotFound(string name) =>
++            $"No loaded type is named '{name}'. It may not exist, or the stripper removed it (lower Managed Stripping Level, or reflect preserve its assembly and rebuild).";
++
++        // 句柄里的对象与声明的类型对不上时，反射会抛 TargetException / ArgumentException；这里先给出能读懂的说明。
++        static string TargetMismatch(Type type, object instance) =>
++            instance != null && !type.IsInstanceOfType(instance)
++                ? $"The target is a {instance.GetType().FullName}, not a {type.FullName}."
++                : null;
++
++        // target 是任意类型的句柄；target-type 用 UnityEngine.Object 的查找拿一个活实例，省掉先 Find 再传句柄的一步。
++        static string ResolveTarget(int? target, string targetType, out object instance)
++        {
++            instance = null;
++            if (target.HasValue) return GetHandle(target.Value, out instance);
++            if (targetType == null) return null;
++
++            var error = ResolveType(targetType, out var t);
++            if (error != null) return error;
++            if (!typeof(UnityEngine.Object).IsAssignableFrom(t)) return $"target-type must be a UnityEngine.Object type, not {t.FullName}";
++
++            instance = UnityEngine.Object.FindFirstObjectByType(t);
++            return instance != null ? null : $"No live instance of {t.FullName} is loaded right now.";
++        }
++
++        static string GetHandle(int id, out object value)
++        {
++            if (!s_Handles.TryGetValue(id, out value))
++                return $"Unknown handle {id}. Handles live until the player exits; the oldest are evicted after {MaxHandles}.";
++            var unityObject = value as UnityEngine.Object;
++            return unityObject != null && unityObject == null ? $"Handle {id} points to a destroyed {value.GetType().FullName}." : null;
++        }
++
++        // ---- 成员路径与重载选择 ----------------------------------------------------------------------
++
++        /// <summary>沿点分路径走到最后一段：交出它的成员信息、所在容器与当前值。中间段遇到 null 即停。</summary>
++        static string Walk(string path, Type type, object instance, out MemberInfo leaf, out object container, out object value, out int depth)
++        {
++            leaf = null;
++            container = instance;
++            value = null;
++            depth = 0;
++            var currentType = type;
++            var segments = path.Split('.');
++            if (TargetMismatch(type, instance) is string mismatch) return mismatch;
++            try
++            {
++                for (var i = 0; i < segments.Length; i++)
++                {
++                    var member = (MemberInfo)currentType.GetProperty(segments[i], Lookup) ?? currentType.GetField(segments[i], Lookup);
++                    if (member == null) return $"{currentType.FullName} has no field or property '{segments[i]}'. It may be private to a base type, or stripped (lower Managed Stripping Level, or reflect preserve its assembly and rebuild).";
++                    depth = i + 1;
++                    var read = member is PropertyInfo p ? p.GetValue(container, null) : ((FieldInfo)member).GetValue(container);
++                    if (i == segments.Length - 1)
++                    {
++                        leaf = member;
++                        value = read;
++                        return null;
++                    }
++                    if (read == null) return $"'{segments[i]}' on the path '{path}' is null.";
++                    container = read;
++                    currentType = read.GetType();
++                }
++            }
++            catch (TargetException e)
++            {
++                return e.Message; // 典型：实例成员没给 target
++            }
++            catch (TargetInvocationException e)
++            {
++                return e.InnerException?.Message ?? e.Message;
++            }
++            return TypeNotFound(path);
++        }
++
++        static string Signature(MethodBase m)
++        {
++            var parameters = string.Join(", ", m.GetParameters().Select(p =>
++                (p.ParameterType.IsByRef ? (p.IsOut ? "out " : "ref ") : "") + p.ParameterType.Name + " " + p.Name));
++            var head = m is MethodInfo method ? $"{method.ReturnType.Name} {method.Name}" : $"new {m.DeclaringType.Name}";
++            return $"{head}({parameters})";
++        }
++
++        /// <summary>
++        /// 选一个可调用的重载：先按参数个数、静态/实例、无 ref/out 筛掉不可能的，再给剩下的按
++        /// <see cref="Distance"/> 打分——全部实参天然贴合（最差分为 0）的重载优先；一个都没有时才在
++        /// 需要转换的重载里选总代价最低且唯一的那一个。这样 <c>[1, 5]</c> 落到 <c>Range(int,int)</c>
++        /// 而不是和 <c>Range(float,float)</c> 打成歧义。成功返回 true，否则 error 带全部签名。
++        /// </summary>
++        static bool TryPick(List<MethodBase> candidates, object instance, JArray args, out MethodBase pick, out object[] values, out string error)
++        {
++            pick = null;
++            values = null;
++            error = null;
++            var count = args?.Count ?? 0;
++            var signatures = new List<string>();
++            var scored = new List<(MethodBase method, int total, int worst)>();
++            var sawGeneric = false;
++            foreach (var c in candidates)
++            {
++                signatures.Add(Signature(c));
++                if (c is MethodInfo mi)
++                {
++                    if (mi.ContainsGenericParameters) { sawGeneric = true; continue; } // 泛型方法：v1 不做（要推断并 MakeGenericMethod）
++                    if (instance == null && !mi.IsStatic) continue;
++                }
++                var ps = c.GetParameters();
++                if (Array.Exists(ps, p => p.ParameterType.IsByRef)) continue; // ref/out：Invoke 拿不回改写值
++                if (ps.Length != count) continue;
++
++                var total = 0;
++                var worst = 0;
++                for (var i = 0; i < ps.Length && worst >= 0; i++)
++                {
++                    var d = Distance(args[i], ps[i].ParameterType);
++                    if (d >= 0) total += d;
++                    worst = d < 0 ? -1 : Math.Max(worst, d);
++                }
++                if (worst >= 0) scored.Add((c, total, worst));
++            }
++
++            var strict = scored.Where(s => s.worst == 0).ToList();
++            var relaxed = strict.Count > 0 ? strict : scored;
++            if (relaxed.Count > 1 && strict.Count == 0)
++            {
++                // 需要转换的重载之间：总代价最低且唯一才认，否则留给调用方改参数
++                var best = relaxed.Min(s => s.total);
++                relaxed = relaxed.Where(s => s.total == best).ToList();
++            }
++            if (relaxed.Count == 1)
++            {
++                pick = relaxed[0].method;
++                values = new object[count];
++                var ps = pick.GetParameters();
++                for (var i = 0; i < ps.Length; i++)
++                {
++                    var e = Coerce(args[i], ps[i].ParameterType, out values[i]);
++                    if (e == null) continue;
++                    values = null;
++                    error = $"Argument {i + 1} ({ps[i].Name}): {e}";
++                    return false;
++                }
++                return true;
++            }
++
++            error = (relaxed.Count > 1 ? "Ambiguous call; pass arguments that select exactly one of:\n  " : "No callable overload takes these arguments; overloads:\n  ")
++                    + string.Join("\n  ", signatures);
++            if (sawGeneric) error += "\n(Generic methods are not supported; call a non-generic overload.)";
++            return false;
++        }
++
++        /// <summary>
++        /// JSON 值到形参类型的距离：0 天然贴合，1/2 要靠 Newtonsoft 转换，-1 不行。
++        /// 引用类型形参只收句柄（整数或 <c>{"handle":n}</c>）和能直接从 JSON 对象构造的普通类；
++        /// UnityEngine.Object 只收句柄。
++        /// </summary>
++        static int Distance(JToken token, Type targetType)
++        {
++            var type = Nullable.GetUnderlyingType(targetType) ?? targetType;
++            if (token == null || token.Type == JTokenType.Null)
++                return !targetType.IsValueType || type != targetType ? 0 : -1;
++            if (type == typeof(object))
++                return token.Type == JTokenType.Object ? 1 : 0;
++            if (type == typeof(Type))
++                return token.Type == JTokenType.String ? 0 : -1;
++            var isHandle = token.Type == JTokenType.Integer || (token is JObject ho && ho["handle"]?.Type == JTokenType.Integer);
++            var isEnumerable = type != typeof(string) && typeof(IEnumerable).IsAssignableFrom(type);
++            if (!type.IsValueType && type != typeof(string) && !isEnumerable)
++            {
++                if (typeof(Delegate).IsAssignableFrom(type)) return -1;
++                if (isHandle) return token.Type == JTokenType.Integer || typeof(UnityEngine.Object).IsAssignableFrom(type) ? 0 : 1;
++                return token.Type == JTokenType.Object && !typeof(UnityEngine.Object).IsAssignableFrom(type) ? 0 : -1;
++            }
++
++            switch (token.Type)
++            {
++                case JTokenType.Integer:
++                    return type.IsEnum || type == typeof(int) ? 0 : IsInteger(type) ? 1 : IsFloat(type) ? 2 : -1;
++                case JTokenType.Float:
++                    return type == typeof(double) ? 0 : IsFloat(type) ? 1 : IsInteger(type) || type.IsEnum ? 2 : -1;
++                case JTokenType.String:
++                    return type == typeof(string) ? 0
++                        : type.IsEnum || type == typeof(char) || type == typeof(Guid) || type == typeof(Type) || type == typeof(DateTime) || type == typeof(DateTimeOffset) ? 1
++                        : -1;
++                case JTokenType.Boolean:
++                    return type == typeof(bool) ? 0 : -1;
++                case JTokenType.Array:
++                    return isEnumerable ? 0 : -1;
++                case JTokenType.Object:
++                    return token is JObject jo && jo["handle"] != null ? 1 : type.IsValueType ? 0 : -1;
++            }
++            return -1;
++        }
++
++        static bool IsInteger(Type t) =>
++            t == typeof(long) || t == typeof(short) || t == typeof(ushort) || t == typeof(byte) || t == typeof(sbyte) || t == typeof(uint) || t == typeof(ulong);
++
++        static bool IsFloat(Type t) => t == typeof(float) || t == typeof(decimal);
++
++        // ---- JSON ⇄ 值 ---------------------------------------------------------------------------
++
++        /// <summary>JSON → 目标类型的实参。句柄与 Type 有专门规则，其余交给 Newtonsoft；返回 null 表示成功，否则是错误说明。</summary>
++        static string Coerce(JToken token, Type targetType, out object value)
++        {
++            value = null;
++            var type = Nullable.GetUnderlyingType(targetType) ?? targetType;
++            if (token == null || token.Type == JTokenType.Null)
++            {
++                return !targetType.IsValueType || type != targetType ? null : $"null is not a valid {targetType.Name}";
++            }
++            if (typeof(Delegate).IsAssignableFrom(type))
++                return $"Delegate arguments ({type.Name}) are not supported.";
++            if (type == typeof(Type))
++            {
++                if (token.Type != JTokenType.String) return "A Type argument must be a type-name string.";
++                var e = ResolveType((string)token, out var named);
++                value = named;
++                return e;
++            }
++
++            // 整数 / {"handle": n} 在引用类型参数上一律按句柄解释
++            int? handle = null;
++            if (token.Type == JTokenType.Integer) handle = (int)token;
++            else if (token is JObject o && o["handle"]?.Type == JTokenType.Integer) handle = (int)o["handle"];
++            if (handle.HasValue && !type.IsValueType && type != typeof(string))
++            {
++                var e = GetHandle(handle.Value, out var held);
++                if (e != null) return e;
++                if (!type.IsInstanceOfType(held)) return $"Handle {handle} holds a {held.GetType().FullName}, not a {type.FullName}.";
++                value = held;
++                return null;
++            }
++            if (typeof(UnityEngine.Object).IsAssignableFrom(type))
++                return $"A {type.Name} argument must be an integer handle returned by an earlier reflect call.";
++
++            try
++            {
++                value = token.ToObject(type);
++            }
++            catch (Exception e)
++            {
++                return $"Cannot convert {token.ToString(Formatting.None)} to {type.FullName}: {e.GetBaseException().Message}";
++            }
++            return null;
++        }
++
++        /// <summary>值 → JSON：Type 用全名，枚举用名字，标量内联，序列逐项，结构体展开公开字段与属性（depth 层），其余引用类型进句柄表。</summary>
++        static JToken ToJson(object value, int depth)
++        {
++            if (value == null) return JValue.CreateNull();
++            var type = value.GetType();
++            if (value is Type t) return t.FullName;
++            if (type.IsEnum) return value.ToString();
++            if (value is string || value is decimal || type.IsPrimitive || value is DateTime || value is DateTimeOffset || value is Guid)
++                return Scalar(value);
++            if (value is UnityEngine.Object || (!type.IsValueType && !(value is IEnumerable)))
++                return HandleJson(value);
++            if (value is IEnumerable sequence)
++            {
++                var array = new JArray();
++                var n = 0;
++                foreach (var item in sequence)
++                {
++                    if (++n > MaxItems) { array.Add($"... ({MaxItems} shown)"); break; }
++                    array.Add(ToJson(item, depth));
++                }
++                return array;
++            }
++            return depth <= 0 ? Scalar(value) : ShallowJson(value, depth);
++        }
++
++        static JToken Scalar(object value)
++        {
++            try { return JToken.FromObject(value); }
++            catch { return value.ToString(); } // IntPtr 之类 Newtonsoft 不认的标量退回字符串
++        }
++
++        // 展开结构体：公开字段 + 可读属性逐成员递归；单个属性读不出来就地记成字符串，不让整次读取失败。
++        static JObject ShallowJson(object value, int depth)
++        {
++            var o = new JObject();
++            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
++            foreach (var f in value.GetType().GetFields(flags)) Put(o, f.Name, f.GetValue(value), depth);
++            foreach (var p in value.GetType().GetProperties(flags))
++            {
++                if (p.GetIndexParameters().Length > 0) continue;
++                try { Put(o, p.Name, p.GetValue(value, null), depth); }
++                catch (Exception e) { o[p.Name] = $"(error: {e.GetBaseException().Message})"; }
++            }
++            return o;
++        }
++
++        static void Put(JObject o, string name, object value, int depth)
++        {
++            try { o[name] = ToJson(value, depth - 1); }
++            catch (Exception e) { o[name] = $"(error: {e.GetBaseException().Message})"; }
++        }
++
++        // 引用类型进句柄表。Unity 对象附 instanceId / hierarchyPath，便于和场景对照；其余附 ToString 便于人读。
++        static JObject HandleJson(object value)
++        {
++            var o = new JObject { ["handle"] = Track(value), ["type"] = value.GetType().FullName };
++            var unityObject = value as UnityEngine.Object;
++            if (unityObject != null)
++            {
++                o["instanceId"] = unityObject.GetInstanceID();
++                o["destroyed"] = unityObject == null;
++                if (unityObject != null)
++                {
++                    var go = unityObject as GameObject ?? (unityObject as Component)?.gameObject;
++                    if (go != null) o["hierarchyPath"] = HierarchyPath(go.transform);
++                }
++                return o;
++            }
++
++            string text;
++            try { text = value.ToString(); }
++            catch (Exception e) { text = $"(error: {e.GetBaseException().Message})"; }
++            o["text"] = text.Length > 200 ? text.Substring(0, 200) + "..." : text;
++            return o;
++        }
++
++        static string HierarchyPath(Transform t)
++        {
++            var path = new StringBuilder(t.name);
++            while (t.parent != null)
++            {
++                t = t.parent;
++                path.Insert(0, t.name + "/");
++            }
++            return "/" + path;
++        }
++
++        static int Track(object value)
++        {
++            var id = s_NextHandle++;
++            s_Handles[id] = value;
++            s_HandleOrder.Enqueue(id);
++            while (s_Handles.Count > MaxHandles) s_Handles.Remove(s_HandleOrder.Dequeue());
++            return id;
++        }
++    }
++}
