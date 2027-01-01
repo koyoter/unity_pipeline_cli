@@ -171,6 +171,7 @@
       "Runtime.PlayerSupport.RuntimePipelineServer.cs@1.patch",
       "Runtime.PlayerSupport.RuntimePipelineDriver.cs@1.patch",
       "Runtime.PipelineService.PipelineServiceDescriptor.PipelineDescriptorPublisher.cs@1.patch",
+      "Runtime.Commands.ReflectionCommands.cs@1.patch",
       "Runtime.PipelineService.PipelineServiceDescriptor.LiveDescriptorFile.cs@1.patch"
     ]
   }

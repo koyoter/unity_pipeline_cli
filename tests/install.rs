@@ -761,6 +761,17 @@ fn embedded_patch_applies_to_cached_packages() {
                     "{rel} 的桌面守卫应全部扩到 Android"
                 );
             }
+
+            // 通用反射端点（CLI 补丁新增，纯新文件）：落档后文件在场，
+            // 命令组、六个命令与 Editor 侧 link.xml 交接器都在。
+            let reflect =
+                std::fs::read_to_string(dest.join("Runtime/Commands/ReflectionCommands.cs")).unwrap();
+            assert!(
+                reflect.contains("const string Group = \"reflect\";")
+                    && reflect.matches("CliGroupCommand(").count() == 6
+                    && reflect.contains("class ReflectionLinkXml : IUnityLinkerProcessor"),
+                "1.2 档应带通用反射端点（6 命令 + link.xml 交接器）"
+            );
         }
         // LiveDescriptorFile.IsProcessRunning（0.9–1.2 六档是同一段代码）：Process.Dispose →
         // CloseProcess icall 在 Android IL2CPP 上空指针闪退，@1 让 Android player 改查 /proc，
@@ -816,6 +827,63 @@ fn new_file_patch_creates_and_skips_idempotently() {
     apply_patches(&patches, &tree).expect("重装 apply 应跳过遗留产物");
     let second = std::fs::read(&target).unwrap();
     assert_eq!(first, second, "遗留产物不应被改写");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// 通用反射端点补丁（1.2 档）：/dev/null 新文件补丁应挂在 1.2 档、空树可建、重装幂等，
+/// 且六个命令与 Editor 侧 link.xml 交接器都在场——防止「补丁在、清单漏挂」或内容被截断。
+#[test]
+fn reflection_commands_patch_is_registered_for_1_2_and_applies() {
+    let manifest = parse_manifest().unwrap();
+    let (_, patch_list) =
+        select_patch_set(&manifest, "1.2.0").expect("1.2.0 应选中 1.2 档");
+    let name = "Runtime.Commands.ReflectionCommands.cs@1.patch";
+    assert!(
+        patch_list.iter().any(|n| n == name),
+        "1.2 档清单应包含反射端点补丁"
+    );
+
+    let (name, bytes) = EMBEDDED_PATCHES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .expect("反射端点补丁应已内嵌")
+        .to_owned();
+    let tmp = std::env::temp_dir().join(format!(
+        "unity_pipeline_reflect_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let tree = tmp.join("tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    let patch_path = tmp.join(name);
+    std::fs::write(&patch_path, bytes).unwrap();
+    let patches = load_patch(&format!("system/{name}"), &patch_path).unwrap();
+    assert_eq!(patches.len(), 1);
+    assert!(patches[0].is_new_file, "应是 /dev/null 新文件补丁");
+
+    dry_run_patches(&patches, &tree).expect("空树 dry_run 应通过");
+    apply_patches(&patches, &tree).expect("空树 apply 应创建文件");
+    let target = tree.join("Runtime").join("Commands").join("ReflectionCommands.cs");
+    let text = String::from_utf8_lossy(&std::fs::read(&target).unwrap()).into_owned();
+    for needle in [
+        "const string Group = \"reflect\";",
+        "internal static ExitCode FindType(",
+        "internal static ExitCode Members(",
+        "internal static ExitCode Get(",
+        "internal static ExitCode Set(",
+        "internal static ExitCode Invoke(",
+        "internal static ExitCode Preserve(",
+        "class ReflectionLinkXml : IUnityLinkerProcessor",
+        "UnityEngine.Object.FindFirstObjectByType(t)",
+    ] {
+        assert!(text.contains(needle), "反射端点补丁应包含 {needle}");
+    }
+    assert!(!text.contains('\r'), "补丁产物应为 LF");
+
+    // 重装：非空遗留产物必须幂等跳过，而不是撞 hunk 不匹配
+    dry_run_patches(&patches, &tree).expect("重装 dry_run 应跳过遗留产物");
+    apply_patches(&patches, &tree).expect("重装 apply 应跳过遗留产物");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
