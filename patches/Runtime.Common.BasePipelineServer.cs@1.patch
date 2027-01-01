@@ -1,0 +1,27 @@
+diff --git a/Runtime/Common/BasePipelineServer.cs b/Runtime/Common/BasePipelineServer.cs
+index ad37976..8ec49a2 100644
+--- a/Runtime/Common/BasePipelineServer.cs
++++ b/Runtime/Common/BasePipelineServer.cs
+@@ -2889,6 +2889,8 @@
+ 
+         private static object ToParameterObject(Newtonsoft.Json.Linq.JToken token, System.Type targetType)
+         {
++            if (targetType == typeof(JToken))
++                return token;
+             if (!StructuredInputSerializer.Applies(targetType))
+                 return token.ToObject(targetType);
+ 
+@@ -3021,7 +3023,12 @@
+                 if (!paramInfo.Required)
+                     continue;
+ 
+-                if (IsMissingRequiredValue(AsRequiredValue(parameters?[paramInfo.Name])))
++                var token = parameters?[paramInfo.Name];
++                // A required JToken must be present, but JSON null and empty strings are values.
++                var missing = paramInfo.ParameterType == typeof(JToken)
++                    ? token == null
++                    : IsMissingRequiredValue(AsRequiredValue(token));
++                if (missing)
+                 {
+                     return MissingRequiredParameterMessage(paramInfo.Name);
+                 }

@@ -1,0 +1,17 @@
+diff --git a/Runtime/Common/JsonSchemaGenerator.cs b/Runtime/Common/JsonSchemaGenerator.cs
+index e90cae6..634db72 100644
+--- a/Runtime/Common/JsonSchemaGenerator.cs
++++ b/Runtime/Common/JsonSchemaGenerator.cs
+@@ -112,6 +112,12 @@
+             if (typeof(IStructuredCommandInput).IsAssignableFrom(type) && !type.IsAbstract && !type.IsInterface)
+                 return GenerateObjectSchema(type, visited);
+ 
++            // Newtonsoft's JSON tokens carry native JSON values, not JSON-encoded strings.
++            if (type == typeof(JToken))
++                return new JObject();
++            if (type == typeof(JArray))
++                return new JObject { ["type"] = "array", ["items"] = new JObject() };
++
+             if (TryGetEnumerableElementType(type, out var elementType))
+             {
+                 return new JObject
