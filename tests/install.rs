@@ -879,6 +879,10 @@ fn reflection_commands_patch_is_registered_for_1_2_and_applies() {
     ] {
         assert!(text.contains(needle), "反射端点补丁应包含 {needle}");
     }
+    assert_eq!(
+        text.matches("[UnityEngine.Scripting.Preserve]").count(),
+        6
+    );
     assert!(!text.contains('\r'), "补丁产物应为 LF");
 
     // 重装：非空遗留产物必须幂等跳过，而不是撞 hunk 不匹配
