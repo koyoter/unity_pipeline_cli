@@ -1,0 +1,24 @@
+diff --git a/Runtime/PipelineService/PipelineServiceDescriptor/LiveDescriptorFile.cs b/Runtime/PipelineService/PipelineServiceDescriptor/LiveDescriptorFile.cs
+index 534a557..4c6a40e 100644
+--- a/Runtime/PipelineService/PipelineServiceDescriptor/LiveDescriptorFile.cs
++++ b/Runtime/PipelineService/PipelineServiceDescriptor/LiveDescriptorFile.cs
+@@ -273,6 +273,11 @@ namespace Unity.Pipeline
+         // A process this one can't inspect counts as running, so its file is never deleted.
+         static bool IsProcessRunning(int pid)
+         {
++#if UNITY_ANDROID && !UNITY_EDITOR
++            // Process.Dispose() crashes (native null dereference in the CloseProcess icall) on
++            // Android IL2CPP, so probe the proc filesystem directly instead.
++            return Directory.Exists($"/proc/{pid}");
++#else
+             try
+             {
+                 using (Process.GetProcessById(pid))
+@@ -286,6 +291,7 @@ namespace Unity.Pipeline
+             {
+                 return true;
+             }
++#endif
+         }
+ 
+         // For clients that predate "endpoints": the first http endpoint's port, or 0.

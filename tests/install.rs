@@ -762,6 +762,22 @@ fn embedded_patch_applies_to_cached_packages() {
                 );
             }
         }
+        // LiveDescriptorFile.IsProcessRunning（0.9–1.2 六档是同一段代码）：Process.Dispose →
+        // CloseProcess icall 在 Android IL2CPP 上空指针闪退，@1 让 Android player 改查 /proc，
+        // 其余平台保持上游的 Process.GetProcessById。
+        if matches!(patch_set, "0.9" | "0.9.1" | "0.10" | "1.0" | "1.1" | "1.2") {
+            let live = std::fs::read_to_string(
+                dest.join("Runtime/PipelineService/PipelineServiceDescriptor/LiveDescriptorFile.cs"),
+            )
+            .unwrap();
+            assert!(
+                live.contains(
+                    "#if UNITY_ANDROID && !UNITY_EDITOR\n            // Process.Dispose() crashes"
+                ) && live.contains("return Directory.Exists($\"/proc/{pid}\");\n#else\n            try")
+                    && live.contains("using (Process.GetProcessById(pid))"),
+                "{patch_set} 档：IsProcessRunning 应在 Android player 上绕开 System.Diagnostics.Process"
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -802,6 +818,26 @@ fn new_file_patch_creates_and_skips_idempotently() {
     assert_eq!(first, second, "遗留产物不应被改写");
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// LiveDescriptorFile 补丁：IsProcessRunning 在 0.9–1.2 六档是同一段代码，Android IL2CPP
+/// player 上 Process.Dispose 会闪退，补丁须六档全挂；0.8 及更早没有这个文件，不挂。
+#[test]
+fn live_descriptor_file_patch_is_registered_for_every_tier_with_the_code() {
+    let manifest = parse_manifest().unwrap();
+    let name = "Runtime.PipelineService.PipelineServiceDescriptor.LiveDescriptorFile.cs@1.patch";
+    for v in ["0.9.0-exp.1", "0.9.1-exp.1", "0.10.0-exp.1", "1.0.0", "1.1.0", "1.2.0"] {
+        let (_, patch_list) = select_patch_set(&manifest, v).unwrap();
+        assert!(
+            patch_list.iter().any(|n| n == name),
+            "{v} 所在档应包含 LiveDescriptorFile 补丁"
+        );
+    }
+    let (_, older) = select_patch_set(&manifest, "0.8.0").unwrap();
+    assert!(
+        !older.iter().any(|n| n == name),
+        "0.8 及更早没有 LiveDescriptorFile.cs，不应挂这个补丁"
+    );
 }
 
 /// 垫片嵌入完整性：asmdef 名逐字校验、DLL 体量、属性类源码在场。

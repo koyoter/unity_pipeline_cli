@@ -53,7 +53,8 @@
       "Runtime.Plugins.CodeAnalysis.UnityPipeline.System.Reflection.Metadata.dll.meta@2.patch",
       "Runtime.Plugins.CodeAnalysis.UnityPipeline.System.Runtime.CompilerServices.Unsafe.dll.meta@2.patch",
       "Editor.PipelineAnalytics.cs@3.patch",
-      "Editor.Console.EditorConsoleGroundTruth.cs@1.patch"
+      "Editor.Console.EditorConsoleGroundTruth.cs@1.patch",
+      "Runtime.PipelineService.PipelineServiceDescriptor.LiveDescriptorFile.cs@1.patch"
     ]
   },
   "0.9.1": {
@@ -69,7 +70,8 @@
       "Editor.PipelineAnalytics.cs@3.patch",
       "Editor.Console.EditorConsoleGroundTruth.cs@1.patch",
       "Runtime.Compilation.RoslynCompilationService.cs@1.patch",
-      "Runtime.Compilation.EvalCodeCompiler.cs@1.patch"
+      "Runtime.Compilation.EvalCodeCompiler.cs@1.patch",
+      "Runtime.PipelineService.PipelineServiceDescriptor.LiveDescriptorFile.cs@1.patch"
     ]
   },
   "0.10": {
@@ -87,7 +89,8 @@
       "Editor.Testing.PipelineTestRunner.cs@1.patch",
       "Runtime.Compilation.RoslynCompilationService.cs@2.patch",
       "Runtime.Compilation.EvalCodeCompiler.cs@2.patch",
-      "Runtime.Compilation.UnityApiCollector.cs@1.patch"
+      "Runtime.Compilation.UnityApiCollector.cs@1.patch",
+      "Runtime.PipelineService.PipelineServiceDescriptor.LiveDescriptorFile.cs@1.patch"
     ]
   },
   "1.0": {
@@ -111,7 +114,8 @@
       "Editor.Previews.ScenePreview.PreviewSceneUsage.cs@1.patch",
       "Editor.Previews.ScenePreview.ScenePreviewEngine.cs@1.patch",
       "Editor.Previews.ScenePreview.ScenePreviewSettings.cs@1.patch",
-      "Editor.Commands.AssistantToolBridge.cs@1.patch"
+      "Editor.Commands.AssistantToolBridge.cs@1.patch",
+      "Runtime.PipelineService.PipelineServiceDescriptor.LiveDescriptorFile.cs@1.patch"
     ]
   },
   "1.1": {
@@ -135,7 +139,8 @@
       "Editor.Previews.ScenePreview.PreviewSceneUsage.cs@1.patch",
       "Editor.Previews.ScenePreview.ScenePreviewEngine.cs@1.patch",
       "Editor.Previews.ScenePreview.ScenePreviewSettings.cs@2.patch",
-      "Editor.Commands.AssistantToolBridge.cs@1.patch"
+      "Editor.Commands.AssistantToolBridge.cs@1.patch",
+      "Runtime.PipelineService.PipelineServiceDescriptor.LiveDescriptorFile.cs@1.patch"
     ]
   },
   "1.2": {
@@ -165,7 +170,8 @@
       "Runtime.Commands.RuntimeHitTest.cs@1.patch",
       "Runtime.PlayerSupport.RuntimePipelineServer.cs@1.patch",
       "Runtime.PlayerSupport.RuntimePipelineDriver.cs@1.patch",
-      "Runtime.PipelineService.PipelineServiceDescriptor.PipelineDescriptorPublisher.cs@1.patch"
+      "Runtime.PipelineService.PipelineServiceDescriptor.PipelineDescriptorPublisher.cs@1.patch",
+      "Runtime.PipelineService.PipelineServiceDescriptor.LiveDescriptorFile.cs@1.patch"
     ]
   }
 }
